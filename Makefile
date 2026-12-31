@@ -75,6 +75,7 @@ deb: all
 	$(MAKE) install PREFIX=/usr DESTDIR=$(DEB)/root
 	strip $(DEB)/root/usr/bin/*
 	install -Dm644 -t $(DEB)/root/usr/share/doc/regionshot README.md CHANGELOG.md
+	install -Dm644 LICENSE $(DEB)/root/usr/share/doc/regionshot/copyright
 	install -d $(DEB)/debian $(DEB)/root/DEBIAN
 	touch $(DEB)/debian/control
 	sed -e 's/@VERSION@/$(VERSION)/' -e "s/@ARCH@/$$(dpkg --print-architecture)/" \

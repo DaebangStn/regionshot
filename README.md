@@ -71,3 +71,7 @@ Two programs that talk over local sockets and shared memory (`src/ipc.h`):
 Between captures no image is kept in memory, neither by the resident process nor on the graphics card; while the editor's
 window is open it holds the one capture it shows. The target is under 100 ms for everything the user waits for; it is not
 worth memory or load to go further.
+
+## License
+
+MIT, see `LICENSE`.
