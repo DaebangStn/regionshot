@@ -11,18 +11,14 @@ PLAIN_GTK = dict(GTK_IM_MODULE="gtk-im-context-simple", GSETTINGS_BACKEND="memor
 
 def start_xvfb(width, height, *more):
     """A virtual display of its own: (its process, its name)."""
-    # With numbers of our own: servers that look for a free one by themselves take no lock, and can delete each other's socket
-    for number in range(100, 200):
-        read, write = os.pipe()
-        server = subprocess.Popen(["Xvfb", f":{number}", "-displayfd", str(write), "-screen", "0", f"{width}x{height}x24",
-                                   "-noreset", *more], pass_fds=[write], stderr=subprocess.DEVNULL)
-        os.close(write)
-        ready = os.read(read, 16)  # nothing: it has ended, as the number is taken
-        os.close(read)
-        if ready:
-            return server, f":{number}"
-        server.wait()
-    raise AssertionError("Xvfb does not start")
+    read, write = os.pipe()
+    server = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", f"{width}x{height}x24", "-noreset", *more],
+                              pass_fds=[write], stderr=subprocess.DEVNULL)
+    os.close(write)
+    with open(read) as told:  # to the end of the line: it comes in two writes, and the server dies if the second finds no reader
+        number = told.readline().strip()
+    assert number, "Xvfb did not start"
+    return server, ":" + number
 
 
 def wait(cond, what, seconds=15):
