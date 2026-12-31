@@ -125,6 +125,10 @@ static void escape(void) {
 static void dismiss(void) {
     typing_end();
     if (!ed.doc) return;
+    if (doc_unsaved(ed.doc)) {
+        window_toast("아직 파일이 없는 캡처입니다 · Ctrl+S로 저장하세요");
+        return;
+    }
     const char *next = list_dismiss(ed.doc->path);
     if (next) window_open(next, NULL);
     else {
@@ -175,9 +179,11 @@ gboolean action_key(GtkWidget *window, GdkEventKey *e, gpointer unused) {
     }
     if (ctrl && k == GDK_KEY_q) return window_hide();
     if (typing_has_focus()) return FALSE; /* the rest is text */
+    typing_end();                         /* the text has lost the keys, by Ctrl+Tab for one */
+    if (mouse_dragging()) return TRUE;    /* what is held must stay what it is */
     if (ctrl) return on_ctrl_key(k, shift);
     if (e->state & GDK_MOD1_MASK) return FALSE;
-    if (ed.doc && !mouse_dragging() && on_item_key(k, shift)) return TRUE;
+    if (ed.doc && on_item_key(k, shift)) return TRUE;
     if (k == GDK_KEY_f && options_toggle_fill()) return TRUE;
     for (int t = 0; t < N_TOOLS; t++)
         if (TOOLS[t].key == k) {

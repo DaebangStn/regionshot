@@ -12,12 +12,13 @@ enum {
     MSG_DONE = 'k',
     MSG_QUIT = 'q',
     MSG_PICTURE = 'o', /* to the editor: open these pixels, text is the file they are being written to */
-    MSG_PROBLEM = 'e', /* to the editor: tell the user text */
+    MSG_PROBLEM = 'e', /* to the editor: text, the file, could not be written; error says why */
 };
 
 typedef struct {
     int32_t what;
     int32_t w, h; /* MSG_PICTURE: the size of the picture in the shared memory */
+    int32_t error; /* MSG_PROBLEM: an errno */
     uint32_t time; /* MSG_PICTURE: the X server's, of the event that asked for it; 0: not known */
     char text[4096 + 256]; /* a path, with a few words around it */
 } Message;

@@ -124,6 +124,22 @@ def main():
         key("ctrl+z"); assert result().size == (W, H), "undo crop"
         print("copy, crop")
 
+        # keys while the mouse holds something, a text that has lost the keys, and F where nothing can be filled
+        key("v")
+        for hold in ("r", "t", "Tab", "Delete"):
+            run("xdotool", *at(70, 100), "mousedown", "1", *at(75, 105), "key", hold, *at(70, 100), "mouseup", "1"); time.sleep(0.15)
+            run("xdotool", *at(70, 100), "mousedown", "1", "key", hold, "mouseup", "1"); time.sleep(0.15)
+            assert ed.poll() is None, f"{hold} during a drag"
+        assert near(result().getpixel((70, 130)), RED), "still there"
+        n = result().tobytes(); click(320, 420, "--repeat", "2", "--delay", "60"); key("ctrl+Tab", "Delete"); key("Escape")
+        assert ed.poll() is None and result().tobytes() != n, "delete a text that was being typed"
+        key("ctrl+z"); assert result().tobytes() == n
+        fill = lambda: "fill=true" in open(tmp + "/config/regionshot/edit.ini").read()
+        key("r", "v", "f", "ctrl+q"); assert not fill(), "F with the select tool"
+        subprocess.run([BIN + "-edit", src], env=env, check=True, timeout=10); wait(visible, "window"); time.sleep(0.4)
+        run("xdotool", "windowfocus", win); time.sleep(0.2)
+        print("keys during a drag; a text that lost the keys")
+
         # a second picture, all white: grab with the tool that drew, fill, and text that stays put
         plain = tmp + "/20260103-000000.png"
         Image.new("RGB", (W, H), "white").save(plain)

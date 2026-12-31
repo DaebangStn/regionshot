@@ -4,7 +4,7 @@ Architecture: @ARCH@
 Maintainer: DaebangStn <DaebangStn@users.noreply.github.com>
 Section: graphics
 Priority: optional
-Depends: @DEPENDS@
+Depends: @DEPENDS@, librsvg2-common, adwaita-icon-theme
 Homepage: https://github.com/DaebangStn/regionshot
 Description: fast region, window and monitor capture for X11
  Press the key, the screen freezes, pick what to capture: it is on the

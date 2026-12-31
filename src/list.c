@@ -92,7 +92,7 @@ static void make_thumb(GtkListBoxRow *row) {
     j->path = g_strdup(row_path(row));
     j->widget = g_object_ref(g_object_get_data(G_OBJECT(row), "image"));
     j->scale = gtk_widget_get_scale_factor(list);
-    if (ed.doc && ed.doc->image && !ed.doc->replaced && !strcmp(ed.doc->path, j->path))
+    if (ed.doc && ed.doc->image && (!ed.doc->sole || doc_unsaved(ed.doc)) && !strcmp(ed.doc->path, j->path))
         j->image = cairo_surface_reference(ed.doc->image);
     g_thread_pool_push(workers, j, NULL);
 }
@@ -134,8 +134,8 @@ static void add_row(const char *name, int at) {
 
 static int newest_first(gconstpointer a, gconstpointer b) { return strcmp(*(char *const *)b, *(char *const *)a); }
 
-static GPtrArray *names_in_folder(void) {
-    GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+static GPtrArray *names_in_folder(void) { /* with those that should be there */
+    GPtrArray *names = doc_all_unsaved();
     GDir *d = g_dir_open(ed.folder, 0, NULL);
     const char *name;
     while (d && (name = g_dir_read_name(d)))

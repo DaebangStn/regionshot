@@ -32,7 +32,7 @@ Esc or right click cancels.
 
 ## Install
 
-    sudo apt install make gcc pkg-config libx11-dev libxrender-dev libxrandr-dev libxcomposite-dev libgl-dev zlib1g-dev libgtk-3-dev
+    sudo apt install make gcc pkg-config libx11-dev libxrender-dev libxrandr-dev libxcomposite-dev libgl-dev zlib1g-dev libgtk-3-dev librsvg2-common
     make install
 
 puts both programs in `~/.local/bin`; `make install PREFIX=/usr/local` elsewhere, `make uninstall` takes them away, `make deb`
@@ -44,7 +44,8 @@ makes a package in `build/`. Then, in the desktop's settings, bind a key to `reg
 | `$REGIONSHOT_DIR` | the folder for captures, instead of the desktop's folder for pictures |
 | `~/.config/regionshot/` | what each tool draws with, and which captures were taken off the strip |
 
-At run time the capture program needs only libGL and the X libraries, the editor GTK 3; zlib is linked in.
+At run time the capture program needs only libGL and the X libraries, the editor GTK 3 with its SVG
+icons (`librsvg2-common`, `adwaita-icon-theme`); zlib is linked in.
 
 ## Work on it
 

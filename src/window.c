@@ -163,7 +163,7 @@ gboolean window_hide(void) {
     typing_end();
     style_save();
     gtk_widget_hide(win);
-    if (ed.doc && g_file_test(ed.doc->path, G_FILE_TEST_EXISTS)) {
+    if (ed.doc && !doc_unsaved(ed.doc)) {
         g_free(last_open);
         last_open = g_strdup(ed.doc->path);
         window_close_doc();

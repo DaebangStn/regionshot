@@ -11,6 +11,7 @@
 #include "editor.h"
 #include "folder.h"
 #include "ipc.h"
+#include "list.h"
 
 Editor ed = {.selected = -1, .tool = RECT};
 static gboolean tray_only; /* started by the capture process: no window yet */
@@ -25,8 +26,11 @@ static void on_message(const Message *m, int fd) {
     }
     if (fd >= 0) close(fd);
     if (m->what == MSG_PROBLEM) {
+        doc_not_written(m->text);
         window_show(NULL, NULL, 0);
-        window_toast("%s", m->text);
+        list_sync();
+        list_mark();
+        window_toast("저장하지 못했습니다 (클립보드에는 있습니다): %s", g_strerror(m->error));
     }
 }
 

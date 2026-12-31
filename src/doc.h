@@ -14,8 +14,8 @@ typedef struct {
     State *now;
     GQueue undo, redo; /* of State */
     const void *change; /* see doc_remember */
-    gboolean replaced;  /* the file has been saved over: only the image here is still without the marks */
-    gboolean changed;   /* since then */
+    gboolean sole;      /* the image here is the only one: its file has been saved over, or could not be written */
+    gboolean changed;   /* and there are marks, or all of it, that no file has */
 } Doc;
 
 cairo_surface_t *image_load(const char *path);            /* NULL: it cannot */
@@ -26,6 +26,9 @@ cairo_surface_t *image_from_shared(int fd, int w, int h); /* the same; takes fd 
  * NULL: the file cannot be read. */
 Doc *doc_open(const char *path, cairo_surface_t *image);
 void doc_close(Doc *d); /* off the canvas; its marks are kept until the program ends, if there is a file they belong to */
+void doc_not_written(const char *path); /* the capture process could not save it */
+gboolean doc_unsaved(const Doc *d);     /* there is no file of it */
+GPtrArray *doc_all_unsaved(void);       /* the names of their files, had they been written */
 void doc_saved(Doc *d, const char *path); /* to be called when the marked image has been written there */
 
 Item *doc_item(const Doc *d, int k);

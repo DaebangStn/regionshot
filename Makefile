@@ -41,7 +41,7 @@ $(O):
 -include $(wildcard $(O)/*.d)
 
 # A private D-Bus session too: the editor must not reach the one already open on the real screen
-TESTS = unit capture nogl pick edit tray soak
+TESTS = unit capture nogl pick edit tray unsaved soak
 PRIVATE_BUS = dbus-run-session --config-file=tests/dbus.conf --
 test: all $(O)/unit
 	$(MAKE) -j$(words $(TESTS)) --output-sync=target $(addprefix test-,$(TESTS))

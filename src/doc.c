@@ -131,17 +131,34 @@ Doc *doc_open(const char *path, cairo_surface_t *image) {
 
 void doc_close(Doc *d) {
     d->change = NULL;
-    if (d->replaced && d->changed) return; /* these are its only pixels */
+    if (d->sole && d->changed) return;
     drop_image(d); /* its marks are small, its pixels are in the file */
     gboolean marked = !g_queue_is_empty(&d->undo) || !g_queue_is_empty(&d->redo);
-    if (!marked || d->replaced || !g_file_test(d->path, G_FILE_TEST_EXISTS)) g_hash_table_remove(kept, d->path);
+    if (!marked || d->sole || !g_file_test(d->path, G_FILE_TEST_EXISTS)) g_hash_table_remove(kept, d->path);
 }
 
 void doc_saved(Doc *d, const char *path) {
-    if (!strcmp(path, d->path)) {
-        d->replaced = TRUE;
-        d->changed = FALSE;
-    } else g_hash_table_remove(kept, path); /* marks made on what was there before */
+    if (!strcmp(path, d->path)) d->sole = TRUE;
+    else g_hash_table_remove(kept, path); /* marks made on what was there before */
+    d->changed = FALSE;
+}
+
+void doc_not_written(const char *path) {
+    Doc *d = kept ? g_hash_table_lookup(kept, path) : NULL;
+    if (d) d->sole = d->changed = TRUE;
+}
+
+gboolean doc_unsaved(const Doc *d) { return d->sole && d->changed && !g_file_test(d->path, G_FILE_TEST_EXISTS); }
+
+GPtrArray *doc_all_unsaved(void) {
+    GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+    GHashTableIter it;
+    gpointer d;
+    if (!kept) return names;
+    g_hash_table_iter_init(&it, kept);
+    while (g_hash_table_iter_next(&it, NULL, &d))
+        if (doc_unsaved(d)) g_ptr_array_add(names, g_path_get_basename(((Doc *)d)->path));
+    return names;
 }
 
 Buf doc_encode(const Doc *d, int dpi) {

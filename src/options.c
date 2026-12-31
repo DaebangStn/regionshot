@@ -71,7 +71,7 @@ static void on_fill(GtkToggleButton *b, gpointer unused) {
 
 gboolean options_toggle_fill(void) {
     GtkToggleButton *b = GTK_TOGGLE_BUTTON(fill_button);
-    if (!gtk_widget_get_visible(fill_button)) return FALSE;
+    if (!gtk_widget_get_visible(options) || !gtk_widget_get_visible(fill_button)) return FALSE;
     gtk_toggle_button_set_active(b, !gtk_toggle_button_get_active(b));
     return TRUE;
 }

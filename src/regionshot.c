@@ -71,11 +71,19 @@ static bool show_in_editor(const char *path, const Shared *pixels, int w, int h,
     return ipc_tell(EDITOR_SOCKET, &m, pixels->fd);
 }
 
-static void report_unsaved(const char *path, int error) {
-    Message m = {.what = MSG_PROBLEM};
-    snprintf(m.text, sizeof m.text, "저장하지 못했습니다 (클립보드에는 있습니다): %s: %s", path, strerror(error));
+/* The editor keeps what could not be saved, so here it is worth waiting for one that is only starting. */
+static void report_unsaved(const char *path, int error, const Shared *pixels, int w, int h, Time when, bool shown) {
+    enum { TRIES = 60, PAUSE_MS = 50 };
+    Message m = {.what = MSG_PROBLEM, .error = error};
     warn("not saved: %s: %s", path, strerror(error));
-    if (with_editor) ipc_tell(EDITOR_SOCKET, &m, -1);
+    if (!with_editor) return;
+    if (!shown) start_program("regionshot-edit", "--tray");
+    for (int k = 0; k < TRIES && !shown; k++) {
+        poll(NULL, 0, PAUSE_MS);
+        shown = show_in_editor(path, pixels, w, h, when);
+    }
+    snprintf(m.text, sizeof m.text, "%s", path);
+    ipc_tell(EDITOR_SOCKET, &m, -1);
 }
 
 static void finish(const Picked *picked) {
@@ -83,24 +91,24 @@ static void finish(const Picked *picked) {
     Shared pixels = picked_pixels(picked); /* before the overlay goes: that holds the X server up for a moment */
     trace("pixels");
 
-    char path[PATH_MAX];
+    char path[PATH_MAX] = "";
     bool named = file_name(path, sizeof path);
     int error = errno;
     pick_close();
     forget_screen();
-    bool shown = with_editor && named && show_in_editor(path, &pixels, w, h, picked->time);
+    bool shown = with_editor && show_in_editor(path, &pixels, w, h, picked->time);
     trace("handed over");
 
     Buf png = png_encode(pixels.p, w, w, h, dpi);
-    shared_free(&pixels); /* the editor has its own hold on it */
     clipboard_set(png, picked->time);
     trace("clipboard");
     bool saved = named && file_save(path, png);
     if (named) error = errno;
     trace("file");
     if (saved) fprintf(stderr, "%s %dx%d, %zu bytes\n", path, w, h, png.n);
-    else report_unsaved(path, error);
+    else report_unsaved(path, error, &pixels, w, h, picked->time, shown);
     if (saved && with_editor && !shown) start_program("regionshot-edit", path);
+    shared_free(&pixels); /* the editor has its own hold on it */
 }
 
 static void capture(Mode mode) {
