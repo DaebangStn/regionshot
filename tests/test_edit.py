@@ -3,7 +3,7 @@ import os, shutil, subprocess, sys, tempfile, time
 
 from PIL import Image, ImageGrab
 
-from test_regionshot import BIN, PASTE, wait
+from test_capture import BIN, PASTE, wait
 
 W, H = 1000, 600
 CORNER = (255, 0, 254)

@@ -5,7 +5,7 @@ from gi.repository import Gio, GLib
 from PIL import Image
 from Xlib import Xatom, display
 
-from test_regionshot import BIN, wait
+from test_capture import BIN, wait
 
 WATCHER = """<node><interface name="org.kde.StatusNotifierWatcher">
 <method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method></interface></node>"""

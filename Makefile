@@ -1,25 +1,61 @@
-CFLAGS ?= -O2 -Wall -Wextra
-# zlib is linked in, so the capture program needs only libGL and the X libraries at run time, the editor only GTK 3
-ZLIB = -l:libz.a
+# make            both programs
+# make test       every test, on a private display and D-Bus
+# make bench      how long the user waits for what, on the real display (takes ~20 s; the mouse is not touched)
+# make SAN=1      with the address and undefined behaviour sanitizers (make clean first)
+CFLAGS ?= -O3 -g
+WARN = -std=gnu11 -Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla
 PREFIX ?= $(HOME)/.local
+O ?= build
+ifdef SAN
+CFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer
+endif
 
-all: regionshot regionshot-edit
+# zlib is linked in, so at run time the capture program needs only libGL and the X libraries, the editor only GTK 3
+LIBS = -l:libz.a -lm
+CAPTURE_LIBS = -lX11 -lXrender -lXrandr -lXcomposite -lGL
+GTK_CFLAGS := $(shell pkg-config --cflags gtk+-3.0 x11)
+GTK_LIBS := $(shell pkg-config --libs gtk+-3.0 x11)
 
-regionshot: regionshot.c shared.h
-	$(CC) $(CFLAGS) $< -o $@ -lX11 -lXrandr -lXcomposite -lGL $(ZLIB) -lm
+SHARED = base ipc png dpi
+CAPTURE = regionshot pick bar target screen x11 clipboard file
+EDITOR = edit window canvas typing list doc item shrink style icons tray
 
-regionshot-edit: edit.c shared.h
-	$(CC) $(CFLAGS) $< -o $@ $$(pkg-config --cflags --libs gtk+-3.0 x11) $(ZLIB) -lm
+all: $(O)/regionshot $(O)/regionshot-edit
+
+$(O)/regionshot: $(patsubst %,$(O)/%.o,$(CAPTURE) $(SHARED))
+	$(CC) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(CAPTURE_LIBS) $(LIBS)
+$(O)/regionshot-edit: $(patsubst %,$(O)/%.o,$(EDITOR) $(SHARED))
+	$(CC) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(GTK_LIBS) $(LIBS)
+$(patsubst %,$(O)/%.o,$(EDITOR)): WARN += $(GTK_CFLAGS)
+$(O)/%.o: src/%.c Makefile | $(O)
+	$(CC) $(WARN) $(CFLAGS) $(CPPFLAGS) -MMD -MP -c $< -o $@
+$(O):
+	mkdir -p $@
+-include $(wildcard $(O)/*.d)
 
 # A private D-Bus session too: the editor must not reach the one already open on the real screen
-test: all
-	$(MAKE) -j4 --output-sync=target test-capture test-edit test-tray test-pick
-test-capture test-edit test-tray test-pick:
-	dbus-run-session --config-file=test-dbus.conf -- python3 $(subst -,_,$(subst capture,regionshot,$@)).py
+TESTS = unit capture pick edit tray
+PRIVATE_BUS = dbus-run-session --config-file=tests/dbus.conf --
+test: all $(O)/unit
+	$(MAKE) -j$(words $(TESTS)) --output-sync=target $(addprefix test-,$(TESTS))
+test-unit: $(O)/unit
+	$<
+test-%:
+	REGIONSHOT_BIN=$(abspath $(O))/regionshot $(PRIVATE_BUS) python3 tests/test_$*.py
+$(O)/unit: tests/unit.c $(patsubst %,$(O)/%.o,base ipc png shrink)
+	$(CC) $(WARN) $(CFLAGS) -Isrc $^ -o $@ $(LIBS)
+
+# Under another name, so that it runs beside the installed one and leaves the clipboard alone
+bench:
+	$(MAKE) O=build/bench CPPFLAGS='-DAPP_NAME=\"regionshot-bench\" -DCLIPBOARD_NAME=\"REGIONSHOT_BENCH\"'
+	$(PRIVATE_BUS) python3 tests/bench.py $(abspath build/bench)
 
 install: all
-	install -Dm755 -t $(PREFIX)/bin regionshot regionshot-edit
-	sed 's#@BIN@#$(PREFIX)/bin#' regionshot-edit.desktop.in > regionshot-edit.desktop
-	install -Dm644 -t $(PREFIX)/share/applications regionshot-edit.desktop
+	install -Dm755 -t $(PREFIX)/bin $(O)/regionshot $(O)/regionshot-edit
+	sed 's#@BIN@#$(PREFIX)/bin#' regionshot-edit.desktop.in > $(O)/regionshot-edit.desktop
+	install -Dm644 -t $(PREFIX)/share/applications $(O)/regionshot-edit.desktop
 
-.PHONY: all test test-capture test-edit test-tray test-pick install
+clean:
+	rm -rf build
+
+.PHONY: all test test-unit bench install clean

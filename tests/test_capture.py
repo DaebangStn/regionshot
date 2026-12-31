@@ -3,8 +3,8 @@ import glob, io, os, subprocess, tempfile, time
 
 from PIL import Image
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-BIN = os.path.join(HERE, "regionshot")
+
+BIN = os.environ.get("REGIONSHOT_BIN") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "regionshot")
 W, H = 2400, 1300
 
 
@@ -18,6 +18,10 @@ def wait(cond, what, seconds=15):
     raise AssertionError(f"timed out: {what}")
 
 
+def overlay_shown(env):
+    return subprocess.run(["xdotool", "search", "--name", "^regionshot$"], env=env, capture_output=True).stdout
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="regionshot-test-")
     rd, wr = os.pipe()
@@ -26,7 +30,7 @@ def main():
     env = dict(os.environ, DISPLAY=":" + os.read(rd, 16).decode().strip(), REGIONSHOT_DIR=tmp)
     run = lambda *a, **k: subprocess.run(a, env=env, check=True, capture_output=True, **k).stdout
     shots = lambda: set(glob.glob(tmp + "/2*.png"))
-    overlay = lambda: subprocess.run(["xdotool", "search", "--name", "^regionshot$"], env=env, capture_output=True).stdout
+    overlay = lambda: overlay_shown(env)
     app = None
     try:
         # Noise: every pixel differs, so a shifted, skewed or recoloured crop cannot pass; it also forces INCR.
@@ -49,11 +53,11 @@ def main():
             time.sleep(0.2)
             return path
 
-        def check(path, box):
+        def check(path, box, dpi=192):
             img = Image.open(path); img.load()
             assert img.size == (box[2] - box[0], box[3] - box[1]), (img.size, box)
             assert img.convert("RGB").tobytes() == ref.crop(box).tobytes(), f"pixels differ: {box}"
-            assert round(img.info["dpi"][0]) == 192, img.info
+            assert round(img.info["dpi"][0]) == dpi, img.info
             data = run("python3", "-c", PASTE)
             assert data == open(path, "rb").read(), "clipboard differs from the file"
             return len(data)
@@ -61,6 +65,10 @@ def main():
         print("small, odd width :", check(drag(101, 53, 437, 90), (101, 53, 438, 91)), "bytes")
         print("dragged up-left  :", check(drag(1500, 900, 301, 200), (301, 200, 1501, 901)), "bytes")
         print("whole screen     :", check(drag(0, 0, W - 1, H - 1), (0, 0, W, H)), "bytes (INCR)")
+
+        subprocess.run(["xrdb", "-merge"], input=b"Xft.dpi: 96\n", env=env, check=True)
+        check(drag(101, 53, 437, 90), (101, 53, 438, 91), dpi=96)
+        print("another monitor  : its scale is used at once")
 
         n = len(shots())
         for cancel in (["key", "Escape"], ["click", "3"]):

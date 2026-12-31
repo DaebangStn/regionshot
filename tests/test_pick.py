@@ -5,7 +5,7 @@ from PIL import Image, ImageGrab
 from Xlib import X, Xatom, display
 from Xlib.ext import composite
 
-from test_regionshot import BIN, wait
+from test_capture import BIN, overlay_shown, wait
 
 W, H = 1600, 900
 
@@ -47,7 +47,7 @@ def main():
         d.sync()
         app = subprocess.Popen([BIN, "--resident", "--no-edit"], env=env, stderr=subprocess.PIPE); time.sleep(1)
         x = lambda *a: subprocess.run(["xdotool", *map(str, a)], env=env, check=True)
-        overlay = lambda: subprocess.run(["xdotool", "search", "--name", "^regionshot$"], env=env, capture_output=True).stdout
+        overlay = lambda: overlay_shown(env)
         shots = lambda: set(glob.glob(tmp + "/*.png"))
 
         def shoot(mode, *actions):
