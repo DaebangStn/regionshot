@@ -54,7 +54,9 @@ static double now_ms(void) {
 }
 
 /* A clipboard client may close its window mid-paste; that must not end the process. */
+static int window_reads, window_gone; /* while other programs' windows are read, one that closes is no reason to end */
 static int on_xerror(Display *d, XErrorEvent *e) {
+    if (window_reads) { window_gone = 1; return 0; }
     char m[128]; XGetErrorText(d, e->error_code, m, sizeof m);
     fprintf(stderr, "regionshot: X error: %s (request %d.%d)\n", m, e->request_code, e->minor_code);
     if (e->error_code == BadWindow) return 0;
@@ -88,9 +90,10 @@ static int save_png(Buf b, char *path, size_t cap) {
  * "--tray" for a path starts it with only its tray icon. */
 static void open_editor(char *path, Time when) {
     char exe[4096], id[64];
-    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 8);
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 20);
     if (n < 0) return perror("/proc/self/exe");
-    strcpy(exe + n, "-edit");
+    exe[n] = 0; /* only its folder: once a new version is installed over a running one, the name ends in " (deleted)" */
+    strcpy(strrchr(exe, '/'), "/regionshot-edit");
     snprintf(id, sizeof id, "regionshot_TIME%lu", when); /* lets the window manager give it the focus */
     if (when != CurrentTime) setenv("DESKTOP_STARTUP_ID", id, 1);
     sigset_t chld; sigemptyset(&chld); sigaddset(&chld, SIGCHLD);
@@ -258,7 +261,12 @@ static Rect span(int x0, int y0, int x1, int y1) { /* both corner pixels include
 enum Mode { AREA = 'c', WINDOW = 'w', SCREEN = 's', ALL = 'f' }; /* the letters are the resident's commands */
 static const char MODES[] = {AREA, WINDOW, SCREEN, ALL};
 
-typedef struct { Rect r; Window top; int covered; } Target; /* top: the window's child of the root, frame included */
+typedef struct {
+    Rect r; Window win, top; int covered; /* top: the window's child of the root, frame included */
+    Pixmap frozen; int w, h, depth, at_x, at_y; /* its own content when window mode began; r starts at at_x, at_y in it */
+    uint32_t *px; Pixmap pic; /* the same as pixels and as a picture for the screen, r.w x r.h */
+    uint32_t *thumb; int tw, th, loaded;
+} Target;
 typedef struct { Target *t; int n; } Targets;
 
 static int meet(Rect a, Rect b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
@@ -267,7 +275,7 @@ static int inside(Rect r, int x, int y) { return x >= r.x && y >= r.y && x < r.x
 static long *prop(Window w, const char *name, unsigned long *n) { /* a list of 32-bit values, or NULL; XFree it */
     Atom type; int fmt; unsigned long left; unsigned char *v = NULL;
     *n = 0;
-    if (XGetWindowProperty(dpy, w, XInternAtom(dpy, name, False), 0, 4096, False, AnyPropertyType, &type, &fmt, n, &left, &v)) return NULL;
+    if (XGetWindowProperty(dpy, w, XInternAtom(dpy, name, False), 0, 1 << 20, False, AnyPropertyType, &type, &fmt, n, &left, &v)) return NULL;
     if (v && (fmt != 32 || !*n)) { XFree(v); v = NULL; *n = 0; }
     return (long *)v;
 }
@@ -287,7 +295,7 @@ static Targets list_windows(int W, int H) { /* those on this workspace, topmost 
         int off = has_atom(w, "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_DESKTOP") || has_atom(w, "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN");
         if ((v = prop(w, "_NET_WM_DESKTOP", &k))) { off |= here >= 0 && v[0] != here && (v[0] & 0xffffffff) != 0xffffffff; XFree(v); }
         if (off || !XGetWindowAttributes(dpy, w, &a) || a.map_state != IsViewable) continue;
-        Target t = {.r = {0, 0, a.width, a.height}, .top = w};
+        Target t = {.r = {0, 0, a.width, a.height}, .win = w, .top = w};
         XTranslateCoordinates(dpy, w, root, 0, 0, &t.r.x, &t.r.y, &child);
         /* left, right, top, bottom: a shadow the window draws itself, or a frame drawn around it */
         int sign = 1;
@@ -315,23 +323,122 @@ static Targets list_monitors(void) {
     return ts;
 }
 
-static const Target *target_at(Targets ts, int x, int y) {
+static Target *target_at(Targets ts, int x, int y) {
     for (int i = 0; i < ts.n; i++) if (inside(ts.t[i].r, x, y)) return &ts.t[i];
     return NULL;
 }
 
-/* A window under others, or partly off the screen: its own whole content, which the compositor keeps. */
-static uint32_t *read_window(const Target *t, int *w, int *h, int *at) {
+/* A window under others, or partly off the screen, has its whole content only in the compositor's pixmap. Copy that: the
+ * driver does not let a second program bind the very pixmap the compositor has bound (BadAlloc on NVIDIA). */
+static void freeze_window(Target *t) {
     XWindowAttributes a;
-    if (XGetSelectionOwner(dpy, XInternAtom(dpy, "_NET_WM_CM_S0", False)) == None) return NULL; /* no compositor */
-    if (!XGetWindowAttributes(dpy, t->top, &a) || a.map_state != IsViewable) return NULL;
-    Rect r = {t->r.x - a.x, t->r.y - a.y, t->r.w, t->r.h};
-    if (r.x < 0 || r.y < 0 || r.x + r.w > a.width || r.y + r.h > a.height) return NULL;
-    Pixmap p = XCompositeNameWindowPixmap(dpy, t->top);
-    uint32_t *px = read_pixmap(p, a.width, a.height, a.depth);
-    XFreePixmap(dpy, p);
-    *w = a.width; *h = a.height; *at = r.y * a.width + r.x;
-    return px;
+    if (!t->covered || t->frozen || t->loaded || XGetSelectionOwner(dpy, XInternAtom(dpy, "_NET_WM_CM_S0", False)) == None) return; /* no compositor */
+    XSync(dpy, False); window_reads = 1; window_gone = 0;
+    if (XGetWindowAttributes(dpy, t->top, &a) && a.map_state == IsViewable && (a.depth != 32 || fbconfig32)) {
+        t->at_x = t->r.x - a.x; t->at_y = t->r.y - a.y; t->w = a.width; t->h = a.height; t->depth = a.depth;
+        if (t->at_x >= 0 && t->at_y >= 0 && t->at_x + t->r.w <= a.width && t->at_y + t->r.h <= a.height) {
+            Pixmap p = XCompositeNameWindowPixmap(dpy, t->top);
+            t->frozen = XCreatePixmap(dpy, root, a.width, a.height, a.depth);
+            GC gc = XCreateGC(dpy, t->frozen, 0, NULL);
+            XCopyArea(dpy, p, t->frozen, gc, 0, 0, a.width, a.height, 0, 0);
+            XFreeGC(dpy, gc); XFreePixmap(dpy, p);
+        }
+    }
+    XSync(dpy, False); window_reads = 0;
+    if (window_gone && t->frozen) { XFreePixmap(dpy, t->frozen); t->frozen = None; }
+}
+
+static XImage *as_image(uint32_t *px, int w, int h) {
+    int scr = DefaultScreen(dpy);
+    return XCreateImage(dpy, DefaultVisual(dpy, scr), DefaultDepth(dpy, scr), ZPixmap, 0, (char *)px, w, h, 32, 0);
+}
+
+static uint32_t *shrink(const uint32_t *px, int stride, int w, int h, int tw, int th) { /* each pixel the mean of those it covers */
+    uint32_t *o = xmalloc((size_t)tw * th * 4);
+    for (int j = 0; j < th; j++)
+        for (int i = 0; i < tw; i++) {
+            int x0 = (long)i * w / tw, x1 = (long)(i + 1) * w / tw, y0 = (long)j * h / th, y1 = (long)(j + 1) * h / th;
+            unsigned long c[4] = {0}, n = 0;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++, n++) {
+                uint32_t p = px[(size_t)y * stride + x];
+                for (int k = 0; k < 4; k++) c[k] += p >> 8 * k & 255;
+            }
+            o[(size_t)j * tw + i] = c[0] / n | c[1] / n << 8 | c[2] / n << 16 | (uint32_t)(c[3] / n) << 24;
+        }
+    return o;
+}
+
+/* The pixels, the picture and the thumbnail (at most tw x th, with the program's icon) of one window. */
+static void load_window(Target *t, const uint32_t *screen, int W, int H, int tw, int th, int icon) {
+    t->loaded = 1;
+    int rw = t->r.w, rh = t->r.h;
+    if (t->frozen) {
+        uint32_t *own = read_pixmap(t->frozen, t->w, t->h, t->depth);
+        XFreePixmap(dpy, t->frozen); t->frozen = None;
+        t->px = xmalloc((size_t)rw * rh * 4);
+        for (int y = 0; y < rh; y++) {
+            uint32_t *o = t->px + (size_t)y * rw, *in = own + (size_t)(y + t->at_y) * t->w + t->at_x;
+            int sy = t->r.y + y;
+            for (int x = 0; x < rw; x++) { /* premultiplied: rounded corners and see-through parts show the screen behind */
+                uint32_t c = in[x], a = t->depth == 32 ? c >> 24 : 255; int sx = t->r.x + x;
+                if (a < 255) {
+                    uint32_t b = sx >= 0 && sy >= 0 && sx < W && sy < H ? screen[(size_t)sy * W + sx] : 0, v = 0;
+                    for (int s = 0; s < 24; s += 8) { uint32_t m = (c >> s & 255) + ((b >> s & 255) * (255 - a) + 127) / 255; v |= (m > 255 ? 255 : m) << s; }
+                    c = v;
+                }
+                o[x] = c | 0xff000000;
+            }
+        }
+        free(own);
+        t->pic = XCreatePixmap(dpy, root, rw, rh, DefaultDepth(dpy, DefaultScreen(dpy)));
+        GC gc = XCreateGC(dpy, t->pic, 0, NULL);
+        XImage *im = as_image(t->px, rw, rh);
+        XPutImage(dpy, t->pic, gc, im, 0, 0, 0, 0, rw, rh);
+        im->data = NULL; XDestroyImage(im); XFreeGC(dpy, gc);
+    }
+    /* without content of its own: the part of it on the screen */
+    int x = t->px || t->r.x > 0 ? 0 : -t->r.x, y = t->px || t->r.y > 0 ? 0 : -t->r.y;
+    int w = t->px ? rw : (t->r.x + rw > W ? W - t->r.x : rw) - x, h = t->px ? rh : (t->r.y + rh > H ? H - t->r.y : rh) - y;
+    if (w <= 0 || h <= 0) return;
+    double f = fmin(fmin((double)tw / w, (double)th / h), 1);
+    t->tw = fmax(w * f, 1); t->th = fmax(h * f, 1);
+    t->thumb = shrink(t->px ? t->px : screen + (size_t)(t->r.y + y) * W + t->r.x + x, t->px ? rw : W, w, h, t->tw, t->th);
+    XSync(dpy, False); window_reads = 1; /* the icon: the smallest that is large enough, else the largest */
+    unsigned long n, best = 0; long *v = prop(t->win, "_NET_WM_ICON", &n), size = 0;
+    for (unsigned long i = 0; i + 2 < n;) {
+        long iw = v[i], ih = v[i + 1];
+        if (iw < 1 || ih < 1 || iw > 2048 || ih > 2048 || i + 2 + iw * ih > n) break;
+        if (iw == ih && (size < icon ? iw > size : iw >= icon && iw < size)) { size = iw; best = i + 2; }
+        i += 2 + iw * ih;
+    }
+    if (size && t->tw > icon + 8 && t->th > icon + 8) {
+        uint32_t *in = xmalloc((size_t)size * size * 4);
+        for (long i = 0; i < size * size; i++) { /* premultiply, so that shrinking does not bleed */
+            uint32_t c = v[best + i], a = c >> 24, o = a << 24;
+            for (int s = 0; s < 24; s += 8) o |= (c >> s & 255) * a / 255 << s;
+            in[i] = o;
+        }
+        uint32_t *ic = shrink(in, size, size, size, icon, icon);
+        for (int j = 0; j < icon; j++) for (int i = 0; i < icon; i++) {
+            uint32_t *o = t->thumb + (size_t)(t->th - icon - 4 + j) * t->tw + (t->tw - icon) / 2 + i, c = ic[j * icon + i], b = *o, r = 0;
+            for (int s = 0; s < 24; s += 8) { uint32_t m = (c >> s & 255) + (b >> s & 255) * (255 - (c >> 24)) / 255; r |= (m > 255 ? 255 : m) << s; }
+            *o = r;
+        }
+        free(ic); free(in);
+    }
+    if (v) XFree(v);
+    XSync(dpy, False); window_reads = 0;
+}
+
+static void free_targets(Targets ts) {
+    for (int i = 0; i < ts.n; i++) {
+        if (ts.t[i].frozen) XFreePixmap(dpy, ts.t[i].frozen);
+        if (ts.t[i].pic) XFreePixmap(dpy, ts.t[i].pic);
+        free(ts.t[i].px); free(ts.t[i].thumb);
+    }
+    free(ts.t);
 }
 
 /* ---- the bar to pick the mode: four icons, drawn by distance functions so that it needs no toolkit ---- */
@@ -358,18 +465,27 @@ static uint32_t mix(uint32_t a, uint32_t b, double t) { /* t of b over a */
     return o;
 }
 
-/* px: the frozen screen, W wide; lit: the part shown undimmed, behind the bar's rounded ends */
-static void draw_bar(Drawable to, GC gc, const uint32_t *px, int W, Rect bar, Rect lit, int mode, int hover) {
-    double k = dpi / 96.0; int scr = DefaultScreen(dpy);
+typedef struct { const uint32_t *px; int W; Rect lit; const Target *t; } Behind; /* what is on the overlay under the bars */
+static uint32_t behind(const Behind *b, int x, int y) {
+    if (inside(b->lit, x, y)) return (b->t && b->t->px ? b->t->px[(size_t)(y - b->t->r.y) * b->t->r.w + x - b->t->r.x] : b->px[(size_t)y * b->W + x]) & 0xffffff;
+    return (x + y) & 1 ? b->px[(size_t)y * b->W + x] & 0xffffff : 0; /* the dimming checkerboard */
+}
+static uint32_t panel(uint32_t c, double d, double k) { /* the bars' own surface; d: distance to its edge */
+    return mix(mix(c, 0x55555a, 0.5 - d * k), 0x2c2c2f, 0.5 - (d + 1) * k);
+}
+static void put(Drawable to, GC gc, uint32_t *px, Rect r) {
+    XImage *im = as_image(px, r.w, r.h);
+    XPutImage(dpy, to, gc, im, 0, 0, r.x, r.y, r.w, r.h);
+    XDestroyImage(im); /* and px */
+}
+
+static void draw_bar(Drawable to, GC gc, const Behind *under, Rect bar, int mode, int hover) {
+    double k = dpi / 96.0;
     uint32_t *o = xmalloc((size_t)bar.w * bar.h * 4);
     for (int j = 0; j < bar.h; j++)
         for (int i = 0; i < bar.w; i++) {
-            int sx = bar.x + i, sy = bar.y + j;
-            uint32_t c = px[(size_t)sy * W + sx] & 0xffffff;
-            if (!inside(lit, sx, sy) && !((sx + sy) & 1)) c = 0; /* the dimming checkerboard */
-            double x = (i + 0.5) / k, y = (j + 0.5) / k - BAR_H / 2.0, d = rrect(x - BAR_W / 2.0, y, BAR_W / 2.0, BAR_H / 2.0, 16);
-            c = mix(c, 0x55555a, 0.5 - d * k);
-            c = mix(c, 0x2c2c2f, 0.5 - (d + 1) * k);
+            double x = (i + 0.5) / k, y = (j + 0.5) / k - BAR_H / 2.0;
+            uint32_t c = panel(behind(under, bar.x + i, bar.y + j), rrect(x - BAR_W / 2.0, y, BAR_W / 2.0, BAR_H / 2.0, 16), k);
             int b = floor((x - BAR_PAD) / BTN);
             if (b >= 0 && b < 4) {
                 double bx = x - BAR_PAD - (b + 0.5) * BTN; int on = MODES[b] == mode;
@@ -378,9 +494,41 @@ static void draw_bar(Drawable to, GC gc, const uint32_t *px, int W, Rect bar, Re
             }
             o[(size_t)j * bar.w + i] = c;
         }
-    XImage *im = XCreateImage(dpy, DefaultVisual(dpy, scr), DefaultDepth(dpy, scr), ZPixmap, 0, (char *)o, bar.w, bar.h, 32, 0);
-    XPutImage(dpy, to, gc, im, 0, 0, bar.x, bar.y, bar.w, bar.h);
-    XDestroyImage(im); /* and o */
+    put(to, gc, o, bar);
+}
+
+/* ---- the strip above the bar in window mode: every window, also those nothing can be seen of ---- */
+
+enum { CELL_W = 168, CELL_H = 105, CELL_GAP = 10, STRIP_PAD = 12, ICON = 28 }; /* at 96 dpi */
+
+static int cell_width(int n, int room) { /* of n windows, in pixels */
+    double k = dpi / 96.0; int w = (room - 2 * STRIP_PAD * k + CELL_GAP * k) / n - CELL_GAP * k;
+    return fmin(CELL_W * k, w);
+}
+static int cell_at(Rect strip, int n, int x, int y) { /* a gap belongs to its left neighbour */
+    double k = dpi / 96.0;
+    return n && inside(strip, x, y) ? (int)fmin(fmax((x - strip.x - STRIP_PAD * k) * n / (strip.w - 2 * STRIP_PAD * k + CELL_GAP * k), 0), n - 1) : -1;
+}
+static void draw_strip(Drawable to, GC gc, const Behind *under, Rect r, Targets ts, const Target *hot) {
+    double k = dpi / 96.0; int cw = cell_width(ts.n, r.w), ch = CELL_H * k;
+    uint32_t *o = xmalloc((size_t)r.w * r.h * 4);
+    for (int j = 0; j < r.h; j++)
+        for (int i = 0; i < r.w; i++)
+            o[(size_t)j * r.w + i] = panel(behind(under, r.x + i, r.y + j), rrect((i + 0.5 - r.w / 2.0) / k, (j + 0.5 - r.h / 2.0) / k, r.w / 2.0 / k, r.h / 2.0 / k, 16), k);
+    for (int n = 0; n < ts.n; n++) {
+        const Target *t = &ts.t[n]; if (!t->thumb) continue;
+        double cx = STRIP_PAD * k + n * (cw + CELL_GAP * k) + cw / 2.0, cy = STRIP_PAD * k + ch / 2.0;
+        int x0 = cx - t->tw / 2.0, y0 = cy - t->th / 2.0, m = 4 * k;
+        for (int j = -m; j < t->th + m; j++)
+            for (int i = -m; i < t->tw + m; i++) {
+                if (x0 + i < 0 || y0 + j < 0 || x0 + i >= r.w || y0 + j >= r.h) continue;
+                uint32_t *p = &o[(size_t)(y0 + j) * r.w + x0 + i];
+                double d = rrect((i + 0.5 - t->tw / 2.0) / k, (j + 0.5 - t->th / 2.0) / k, t->tw / 2.0 / k, t->th / 2.0 / k, 4);
+                if (t == hot) *p = mix(*p, 0x0a84ff, 0.5 - (d - 3) * k);
+                if (i >= 0 && j >= 0 && i < t->tw && j < t->th) *p = mix(*p, t->thumb[(size_t)j * t->tw + i] & 0xffffff, 0.5 - d * k);
+            }
+    }
+    put(to, gc, o, r);
 }
 
 /* ---- capture ---- */
@@ -391,7 +539,7 @@ static void capture(int mode) {
     int scr = DefaultScreen(dpy), depth = DefaultDepth(dpy, scr), dummy; unsigned W, H, u; Window dw;
     XGetGeometry(dpy, root, &dw, &dummy, &dummy, &W, &H, &u, &u); /* monitors may have changed */
     Rect full = {0, 0, W, H}, sel = full;
-    Target picked = {0};
+    uint32_t *own = NULL; /* the picked window's own pixels, sel.w wide */
     Time when = CurrentTime;
     int done = 0;
     double t1 = t0;
@@ -435,8 +583,13 @@ static void capture(int mode) {
         Rect m = mon ? mon->r : full, bar = {0, 0, BAR_W * k, BAR_H * k};
         bar.x = m.x + (m.w - bar.w) / 2; bar.y = m.y + m.h - bar.h - 48 * k;
         int has_bar = bar.x >= 0 && bar.y >= 0 && bar.w <= m.w;
+        int room = m.w - 48 * k, cw = windows.n ? cell_width(windows.n, room) : 0, load = -1; /* load: the next window to read; -1: not in window mode yet */
+        Rect strip = {0, 0, windows.n * (cw + CELL_GAP * k) - CELL_GAP * k + 2 * STRIP_PAD * k, (CELL_H + 2 * STRIP_PAD) * k};
+        strip.x = m.x + (m.w - strip.w) / 2; strip.y = bar.y - strip.h - 12 * k;
+        int has_strip = has_bar && windows.n && cw >= 40 * k && strip.y >= m.y, strip_shown = 0;
 
         int pointer = 0, keyboard = 0, dragging = 0, x0 = 0, y0 = 0, dirty = 1, on_bar = -1, pressed_bar = -1;
+        const Target *shown = NULL; int shown_state = -1; /* what the last drawing was of */
         Rect lit = {0}, drawn = {0}; /* lit: what is shown undimmed; drawn: the same with its edge, as last drawn */
         while (!done) {
             /* The hotkey's own grab lasts until the key is let go, so ask until both grabs are ours. */
@@ -444,6 +597,12 @@ static void capture(int mode) {
                                                  GrabModeAsync, GrabModeAsync, None, cross, CurrentTime) == GrabSuccess;
             if (!keyboard) keyboard = XGrabKeyboard(dpy, win, False, GrabModeAsync, GrabModeAsync, CurrentTime) == GrabSuccess;
             if (!pointer && now_ms() - t0 > 3000) { fprintf(stderr, "regionshot: another program holds the mouse\n"); break; }
+            if (mode == WINDOW && load < 0) { for (int i = 0; i < windows.n; i++) freeze_window(&windows.t[i]); load = 0; }
+            if (!XPending(dpy) && !dirty && pointer && keyboard && load >= 0 && load < windows.n) { /* one at a time, between events */
+                Target *t = &windows.t[load++];
+                if (!t->loaded) load_window(t, px, W, H, cw, CELL_H * k, ICON * k);
+                dirty = 1;
+            }
             if (!XPending(dpy) && !dirty) {
                 struct pollfd f = {ConnectionNumber(dpy), POLLIN, 0};
                 poll(&f, 1, pointer && keyboard ? -1 : 10);
@@ -469,10 +628,16 @@ static void capture(int mode) {
                     if (pressed_bar >= 0) mode = MODES[pressed_bar];
                     else if (dragging) {
                         sel = span(x0, y0, mx, my);
-                        if (sel.w > 3 && sel.h > 3) done = 1; /* a plain click selects nothing: keep waiting */
-                    } else if (mode != AREA) {
-                        const Target *t = target_at(mode == WINDOW ? windows : monitors, mx, my);
-                        if (t) { picked = *t; sel = t->r; done = 1; }
+                        if (sel.w > 3 && sel.h > 3) done = 1;
+                    }
+                    if (pressed_bar < 0 && !done) { /* a click: the window or monitor; nothing there: keep waiting */
+                        int c = mode == WINDOW && has_strip ? cell_at(strip, windows.n, mx, my) : -1;
+                        Target *t = c >= 0 ? &windows.t[c] : target_at(mode == SCREEN ? monitors : windows, mx, my);
+                        if (t) {
+                            if (mode == AREA) freeze_window(t);
+                            if (mode != SCREEN && !t->loaded) load_window(t, px, W, H, cw, CELL_H * k, ICON * k);
+                            sel = t->r; own = t->px; t->px = NULL; done = 1;
+                        }
                     }
                     dragging = 0; pressed_bar = -1;
                 } else on_event(&e);
@@ -481,7 +646,12 @@ static void capture(int mode) {
             if (done || !dirty) continue;
             dirty = 0;
             on_bar = has_bar && !dragging && inside(bar, mx, my) ? (int)fmin(fmax(((mx - bar.x) / k - BAR_PAD) / BTN, 0), 3) : -1;
-            const Target *t = mode == AREA || on_bar >= 0 ? NULL : target_at(mode == WINDOW ? windows : monitors, mx, my);
+            int cell = mode == WINDOW && has_strip ? cell_at(strip, windows.n, mx, my) : -1;
+            Target *t = dragging || on_bar >= 0 ? NULL : cell >= 0 ? &windows.t[cell] : target_at(mode == SCREEN ? monitors : windows, mx, my);
+            int raised = mode == WINDOW && t && t->pic; /* shown whole, over those that cover it; not in area mode, where a drag takes what is on the screen */
+            int state = (mode << 8 | (on_bar + 1) << 4 | dragging) + (load + 1) * 65536;
+            if (!dragging && drawn.w != (int)W && t == shown && state == shown_state) continue; /* the mouse moved, nothing else did */
+            shown = t; shown_state = state;
             lit = dragging ? span(x0, y0, mx, my) : t ? t->r : (Rect){0};
             Rect o = lit.w ? (Rect){lit.x - EDGE, lit.y - EDGE, lit.w + 2 * EDGE, lit.h + 2 * EDGE} : (Rect){0};
             if (t) { /* the edge inside: a monitor's or maximized window's own edge is the screen's */
@@ -489,14 +659,20 @@ static void capture(int mode) {
             }
             XCopyArea(dpy, dim, back, gc, drawn.x, drawn.y, drawn.w, drawn.h, drawn.x, drawn.y);
             if (has_bar) XCopyArea(dpy, dim, back, gc, bar.x, bar.y, bar.w, bar.h, bar.x, bar.y);
+            if (strip_shown) XCopyArea(dpy, dim, back, gc, strip.x, strip.y, strip.w, strip.h, strip.x, strip.y);
             if (o.w) {
                 XFillRectangle(dpy, back, gc, o.x, o.y, o.w, o.h);
-                XCopyArea(dpy, bright, back, gc, lit.x, lit.y, lit.w, lit.h, lit.x, lit.y);
+                if (raised) XCopyArea(dpy, t->pic, back, gc, lit.x - t->r.x, lit.y - t->r.y, lit.w, lit.h, lit.x, lit.y);
+                else XCopyArea(dpy, bright, back, gc, lit.x, lit.y, lit.w, lit.h, lit.x, lit.y);
             }
-            if (has_bar && !dragging) draw_bar(back, gc, px, W, bar, lit, mode, on_bar);
+            Behind under = {px, W, lit, raised ? t : NULL}; int strip_was = strip_shown;
+            strip_shown = has_strip && mode == WINDOW;
+            if (strip_shown) draw_strip(back, gc, &under, strip, windows, t);
+            if (has_bar && !dragging) draw_bar(back, gc, &under, bar, mode, on_bar);
             XCopyArea(dpy, back, win, gc, drawn.x, drawn.y, drawn.w, drawn.h, drawn.x, drawn.y);
             if (o.w) XCopyArea(dpy, back, win, gc, o.x, o.y, o.w, o.h, o.x, o.y);
             if (has_bar) XCopyArea(dpy, back, win, gc, bar.x, bar.y, bar.w, bar.h, bar.x, bar.y);
+            if (strip_shown || strip_was) XCopyArea(dpy, back, win, gc, strip.x, strip.y, strip.w, strip.h, strip.x, strip.y);
             drawn = o;
             XFlush(dpy);
         }
@@ -504,13 +680,12 @@ static void capture(int mode) {
         XUngrabPointer(dpy, CurrentTime); XUngrabKeyboard(dpy, CurrentTime);
         XDestroyWindow(dpy, win); XFreeCursor(dpy, cross); XFreeGC(dpy, gc);
         XFreePixmap(dpy, dim); XFreePixmap(dpy, back);
-        free(windows.t); free(monitors.t);
+        free_targets(windows); free_targets(monitors);
     }
     XFreePixmap(dpy, bright);
     XFlush(dpy);
     if (done == 1) {
-        int bw = W, bh, at = 0; uint32_t *own = NULL;
-        if (picked.covered) own = read_window(&picked, &bw, &bh, &at);
+        int bw = sel.w, at = 0;
         if (!own) { /* the frozen screen, within its bounds */
             int x = sel.x < 0 ? 0 : sel.x, y = sel.y < 0 ? 0 : sel.y;
             int r = sel.x + sel.w > (int)W ? (int)W : sel.x + sel.w, b = sel.y + sel.h > (int)H ? (int)H : sel.y + sel.h;

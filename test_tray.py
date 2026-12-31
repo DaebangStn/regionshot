@@ -3,6 +3,7 @@ import os, shutil, subprocess, tempfile, threading, time
 
 from gi.repository import Gio, GLib
 from PIL import Image
+from Xlib import Xatom, display
 
 from test_regionshot import BIN, wait
 
@@ -17,10 +18,14 @@ def main():
     env = dict(os.environ, DISPLAY=":" + os.read(rd, 16).decode().strip(), REGIONSHOT_DIR=tmp, XDG_CONFIG_HOME=tmp + "/config",
                GTK_IM_MODULE="gtk-im-context-simple", GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="1")
     shown = lambda name: subprocess.run(["xdotool", "search", "--onlyvisible", "--name", name], env=env, capture_output=True).stdout.split()
-    app = None
+    app = None; own = tmp + "/bin/regionshot"  # a copy, to be replaced while it runs
+    def install():
+        os.makedirs(tmp + "/bin", exist_ok=True)
+        subprocess.run(["install", "-m755", BIN, BIN + "-edit", tmp + "/bin"], check=True)
     try:
+        install()
         Image.new("RGB", (300, 200), "white").save(tmp + "/20260102-030405.png")
-        log = open(tmp + "/log", "w+"); app = subprocess.Popen([BIN, "--resident"], env=env, stderr=log)
+        log = open(tmp + "/log", "w+"); app = subprocess.Popen([own, "--resident"], env=env, stderr=log)
         time.sleep(1)  # the tray comes up after the program, as at login
         items = []
         bus = Gio.bus_get_sync(Gio.BusType.SESSION)
@@ -52,7 +57,27 @@ def main():
             start(); wait(lambda: shown("^regionshot$"), "overlay"); time.sleep(0.2)
             subprocess.run(["xdotool", "key", "Escape"], env=env, check=True); wait(lambda: not shown("^regionshot$"), "overlay gone")
         print("open, close to the tray, open again, capture from the menu and by middle click")
-        n = len(os.listdir(tmp)); click("전체 화면 캡처"); wait(lambda: len(os.listdir(tmp)) > n, "whole screen saved at once")
+
+        # each kind of capture brings the hidden editor back with the new picture, also after a new version was installed
+        d = display.Display(env["DISPLAY"]); root = d.screen().root; A = d.intern_atom
+        w = root.create_window(1100, 100, 400, 300, 0, d.screen().root_depth, background_pixel=0x00AA00); w.map()
+        root.change_property(A("_NET_CLIENT_LIST_STACKING"), Xatom.WINDOW, 32, [w.id]); d.sync()
+        install()
+        assert os.readlink(f"/proc/{app.pid}/exe").endswith(" (deleted)")
+        x = lambda *a: subprocess.run(["xdotool", *map(str, a)], env=env, check=True)
+        shots = lambda: {f for f in os.listdir(tmp) if f.endswith(".png")}
+        for label, size, actions in (("영역 캡처", (201, 101), ("mousemove", 100, 100, "mousedown", 1, "mousemove", 300, 200, "mouseup", 1)),
+                                     ("창 캡처", (400, 300), ("mousemove", 1200, 200, "click", 1)),
+                                     ("화면 하나 캡처", (1600, 1000), ("mousemove", 1200, 700, "click", 1)), ("전체 화면 캡처", (1600, 1000), ())):
+            win = wait(lambda: shown("^2026.*png$"), "editor before")[0].decode()
+            x("windowfocus", win, "sleep", 0.2, "key", "ctrl+q"); wait(lambda: not shown("^2026.*png$"), "editor hidden")
+            old = shots(); click(label)
+            if actions:
+                wait(lambda: shown("^regionshot$"), "overlay"); time.sleep(0.2); x(*actions)
+            new = wait(lambda: shots() - old, "file of " + label).pop()
+            wait(lambda: shown(f"^{new}$"), "editor after " + label)
+            assert Image.open(f"{tmp}/{new}").size == size, (label, Image.open(f"{tmp}/{new}").size)
+        print("each kind of capture opens in the editor, also after an update under the running program")
         click("종료")
         assert app.wait(5) == 0
         wait(lambda: not bus.call_sync("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "NameHasOwner", GLib.Variant("(s)", (name,)), None, 0, 1000, None)[0], "editor gone")

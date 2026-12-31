@@ -31,12 +31,16 @@ def main():
             v.map(); return v
 
         # stacked bottom to top; "shadow" keeps 20 px of its own around itself; "gone" is on another workspace
+        argb = next(v for dep in s.allowed_depths if dep.depth == 32 for v in dep.visuals if v.visual_class == X.TrueColor).visual_id
+        under = root.create_window(150, 150, 250, 150, 0, 32, visual=argb, colormap=root.create_colormap(argb, X.AllocNone),
+                                   background_pixel=0x80400040, border_pixel=0)  # half see-through, wholly behind the next
+        under.map()
         low = window(100, 100, 500, 400, 0x00AA00)
         high = window(400, 300, 500, 400, 0x0000CC)
         shadow = window(1000, 100, 440, 340, 0xCC0000, _GTK_FRAME_EXTENTS=[20, 20, 20, 20])
         gone = window(1000, 500, 300, 200, 0xFFFFFF, _NET_WM_DESKTOP=[1])
         root.change_property(A("_NET_CURRENT_DESKTOP"), Xatom.CARDINAL, 32, [0])
-        root.change_property(A("_NET_CLIENT_LIST_STACKING"), Xatom.WINDOW, 32, [w.id for w in (low, high, shadow, gone)])
+        root.change_property(A("_NET_CLIENT_LIST_STACKING"), Xatom.WINDOW, 32, [w.id for w in (under, low, high, shadow, gone)])
         # two monitors side by side
         subprocess.run(["xrandr", "--setmonitor", "L", "1000/250x900/225+0+0", "screen"], env=env, check=True)
         subprocess.run(["xrandr", "--setmonitor", "R", "600/150x900/225+1000+0", "none"], env=env, check=True)
@@ -68,6 +72,33 @@ def main():
         assert shoot("screen", ("mousemove", 50, 700), ("click", 1)).tobytes() == ref.crop((0, 0, 1000, H)).tobytes(), "left monitor"
         assert shoot("all").tobytes() == ref.tobytes(), "all monitors"
         print("monitors: each, and all at once")
+
+        # area mode: a click takes the window under the mouse, a drag what is on the screen
+        assert one(shoot(None, ("mousemove", 150, 150), ("click", 1)), (500, 400), (0, 0xAA, 0)), "a click takes the covered window whole"
+        r = shoot(None, ("mousemove", 390, 290), ("mousedown", 1), ("mousemove", 409, 309), ("mouseup", 1))
+        assert r.size == (20, 20) and r.getpixel((0, 0)) == (0, 0xAA, 0) and r.getpixel((19, 19)) == (0, 0, 0xCC), "a drag takes the screen"
+
+        # the strip: four windows, topmost first, on the right monitor above the bar
+        cw = (600 - 48 - 24 + 10) // 4 - 10; left = 1000 + (600 - (4 * (cw + 10) - 10 + 24)) // 2 + 12
+        cell = lambda i: (left + i * (cw + 10) + cw // 2, H - 48 - 56 - 12 - 129 // 2)
+        assert one(shoot("window", ("mousemove", *cell(3)), ("click", 1)), (250, 150), (0x40, 85, 0x40)), "a window nothing is seen of, blended with the screen"
+        assert one(shoot("window", ("mousemove", *cell(2)), ("click", 1)), (500, 400), (0, 0xAA, 0)), "the third"
+        subprocess.run([BIN, "window"], env=env, check=True); wait(overlay, "overlay"); x("mousemove", *cell(3)); time.sleep(0.4)
+        see = ImageGrab.grab(xdisplay=disp).convert("RGB")
+        assert see.getpixel((300, 250)) == (0x40, 85, 0x40), ("preview over the windows that cover it", see.getpixel((300, 250)))
+        assert see.getpixel((151, 151)) == (0x0a, 0x84, 0xff) and see.getpixel(cell(2)) == (0, 0xAA, 0), "its edge, and a thumbnail"
+        if keep: see.save(keep + "/strip.png")
+        x("key", "Escape"); wait(lambda: not overlay(), "overlay gone")
+
+        # a window that closes meanwhile
+        for mode in ("window", None):
+            brief = window(120, 420, 100, 60, 0xFFFFFF); root.change_property(A("_NET_CLIENT_LIST_STACKING"), Xatom.WINDOW, 32, [w.id for w in (brief, low, high)]); d.sync()
+            old = shots(); subprocess.run([BIN] + ([mode] if mode else []), env=env, check=True); wait(overlay, "overlay"); time.sleep(0.3)
+            brief.destroy(); d.sync(); low.unmap(); d.sync(); x("mousemove", 150, 150, "click", 1)
+            wait(lambda: shots() - old, "a window closed meanwhile"); assert app.poll() is None
+            low.map(); low.configure(sibling=high, stack_mode=X.Below); d.sync()
+        root.change_property(A("_NET_CLIENT_LIST_STACKING"), Xatom.WINDOW, 32, [w.id for w in (under, low, high, shadow, gone)]); d.sync()
+        print("a click in area mode; the strip and the preview; a window that closes meanwhile")
 
         # the bar: the mouse is on the right monitor, so it is at that one's foot (at 96 dpi)
         bx = lambda i: 1000 + (600 - 188) // 2 + 6 + 44 * i + 22

@@ -6,8 +6,8 @@ Press the key, the screen freezes, pick what to capture: it is on the clipboard 
 
 | | on the bar | command |
 |---|---|---|
-| a region: drag | 1 | `regionshot` |
-| a window: click it (whole, also where others cover it) | 2 | `regionshot window` |
+| a region: drag (a click takes the window under the mouse) | 1 | `regionshot` |
+| a window: click it, or its thumbnail in the strip above the bar; the one under the mouse is shown whole, also where others cover it | 2 | `regionshot window` |
 | one monitor: click it | 3 | `regionshot screen` |
 | all monitors, at once | 4 | `regionshot all` |
 
