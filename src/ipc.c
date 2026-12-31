@@ -121,7 +121,8 @@ bool ipc_receive(int s, Message *m, int *fd) {
         char room[CMSG_SPACE(sizeof(int))];
         struct cmsghdr align;
     } control;
-    struct msghdr h = {.msg_iov = &body, .msg_iovlen = 1, .msg_control = control.room, .msg_controllen = sizeof control.room};
+    struct msghdr h = {.msg_iov = &body, .msg_iovlen = 1,
+                       .msg_control = control.room, .msg_controllen = sizeof control.room};
     ssize_t n;
     *fd = -1;
     do n = recvmsg(s, &h, MSG_CMSG_CLOEXEC);

@@ -11,8 +11,9 @@ int screen_dpi(Display *d) {
     int format, dpi = 0;
     unsigned long n, left;
     unsigned char *all = NULL;
-    if (XGetWindowProperty(d, DefaultRootWindow(d), XA_RESOURCE_MANAGER, 0, 1 << 20, False, XA_STRING, &type, &format, &n, &left, &all) || !all)
-        return 96;
+    XGetWindowProperty(d, DefaultRootWindow(d), XA_RESOURCE_MANAGER, 0, 1 << 20, False, XA_STRING, &type, &format, &n, &left,
+                       &all);
+    if (!all) return 96;
     for (const char *line = (const char *)all; line && !dpi; line = strchr(line, '\n')) {
         line += *line == '\n';
         if (!strncmp(line, KEY, sizeof KEY - 1)) dpi = atoi(line + sizeof KEY - 1);

@@ -10,7 +10,8 @@
 #define CLIPBOARD_NAME "CLIPBOARD"
 #endif
 
-typedef struct Transfer { /* one piecewise transfer in progress; with its own copy, as the clipboard may change meanwhile */
+/* One piecewise transfer in progress; with its own copy, as the clipboard may change meanwhile. */
+typedef struct Transfer {
     Window win;
     Atom property;
     Buf data;
@@ -68,8 +69,10 @@ static void begin_transfer(Window w, Atom property) {
     *t = (Transfer){.win = w, .property = property, .data = {xmalloc(held.n), held.n}, .next = transfers};
     memcpy(t->data.p, held.p, held.n);
     transfers = t;
+    x_tolerate();
     XSelectInput(dpy, w, PropertyChangeMask | StructureNotifyMask);
     XChangeProperty(dpy, w, property, INCR, 32, PropModeReplace, (uint8_t *)&n, 1);
+    if (!x_went_well()) drop_transfers(w, None); /* the window is gone, and nothing would ever tell */
 }
 
 static bool answer(const XSelectionRequestEvent *r, Atom property) {
@@ -110,7 +113,8 @@ void clipboard_event(XEvent *e) {
     if (e->type == SelectionRequest) on_request(&e->xselectionrequest);
     else if (e->type == PropertyNotify && e->xproperty.state == PropertyDelete) on_piece_taken(&e->xproperty);
     else if (e->type == DestroyNotify) drop_transfers(e->xdestroywindow.window, None);
-    else if (e->type == SelectionClear) { /* someone else has copied something */
+    else if (e->type == SelectionClear && XGetSelectionOwner(dpy, CLIPBOARD) != owner) {
+        /* Someone else has copied something; and that was not, by the time this is read, followed by a capture. */
         free(held.p);
         held = (Buf){0};
     }

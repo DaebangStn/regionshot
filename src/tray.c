@@ -90,11 +90,6 @@ static GVariant *menu_group(GVariant *args) {
 
 static void on_call(GDBusConnection *bus, const char *from, const char *path, const char *interface, const char *method,
                     GVariant *args, GDBusMethodInvocation *call, gpointer unused) {
-    (void)bus;
-    (void)from;
-    (void)path;
-    (void)interface;
-    (void)unused;
     GVariant *answer = NULL;
     int id = -1;
     if (!strcmp(method, "GetLayout")) {
@@ -119,11 +114,6 @@ static void on_call(GDBusConnection *bus, const char *from, const char *path, co
 
 static GVariant *on_get(GDBusConnection *bus, const char *from, const char *path, const char *interface, const char *name,
                         GError **error, gpointer unused) {
-    (void)bus;
-    (void)from;
-    (void)path;
-    (void)error;
-    (void)unused;
     if (!strcmp(name, "Menu")) return g_variant_new_object_path("/StatusNotifierItem/Menu");
     if (!strcmp(name, "ItemIsMenu")) return g_variant_new_boolean(FALSE);
     if (!strcmp(name, "Version")) return g_variant_new_uint32(3);
@@ -139,8 +129,6 @@ static GVariant *on_get(GDBusConnection *bus, const char *from, const char *path
 
 /* Each time one appears: at login it may start after us, and gnome-shell can restart. */
 static void on_tray(GDBusConnection *bus, const char *name, const char *owner, gpointer unused) {
-    (void)owner;
-    (void)unused;
     g_dbus_connection_call(bus, name, "/StatusNotifierWatcher", name, "RegisterStatusNotifierItem",
                            g_variant_new("(s)", "/StatusNotifierItem"), NULL, 0, -1, NULL, NULL, NULL);
 }

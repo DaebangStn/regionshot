@@ -4,7 +4,6 @@
 #include <X11/extensions/Xrandr.h>
 #include <stdlib.h>
 
-#include "bar.h"
 #include "screen.h"
 
 /* ---- finding them ---- */
@@ -187,7 +186,6 @@ void target_load(Target *t, int most_w, int most_h, int icon) {
     if (w < 1) w = 1;
     if (h < 1) h = 1;
     t->thumb = layer_shrink(t->own.pixmap ? t->own.picture : screen.picture, part, w, h, root_depth);
-    t->mask = rounded_layer(w, h, 4, 0xffffff);
     if (w <= icon + 8 || h <= icon + 8) return;
     x_tolerate();
     Layer i = load_icon(t->win, icon);

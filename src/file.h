@@ -1,4 +1,4 @@
-/* The captures' files: ~/Pictures/YYYYMMDD-HHMMSS.png, or in $REGIONSHOT_DIR. */
+/* The captures' files: YYYYMMDD-HHMMSS.png in the folder that folder.h finds. */
 #pragma once
 #include "base.h"
 

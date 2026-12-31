@@ -28,6 +28,10 @@ void window_refresh(void); /* after any change to the document, the selection or
 void window_toast(const char *format, ...) G_GNUC_PRINTF(1, 2);
 void window_set_tool(Tool t);
 void window_close_doc(void);
+gboolean window_hide(void); /* also its close button; TRUE: that is all there is to do */
+
+/* theme.c */
+void theme_load(void);
 
 /* style.c */
 void style_load(void);

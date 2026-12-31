@@ -1,11 +1,16 @@
 """The tray icon against a stand-in for the desktop's tray, on a private virtual display and D-Bus."""
-import os, shutil, subprocess, tempfile, threading, time
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
 
 from gi.repository import Gio, GLib
 from PIL import Image
 from Xlib import Xatom, display
 
-from test_capture import BIN, wait
+from common import BIN, PLAIN_GTK, start_xvfb, visible, wait
 
 WATCHER = """<node><interface name="org.kde.StatusNotifierWatcher">
 <method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method></interface></node>"""
@@ -13,11 +18,10 @@ WATCHER = """<node><interface name="org.kde.StatusNotifierWatcher">
 
 def main():
     tmp = tempfile.mkdtemp(prefix="regionshot-tray-test-")
-    rd, wr = os.pipe()
-    xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(wr), "-screen", "0", "1600x1000x24", "-noreset"], pass_fds=[wr], stderr=subprocess.DEVNULL)
-    env = dict(os.environ, DISPLAY=":" + os.read(rd, 16).decode().strip(), REGIONSHOT_DIR=tmp, XDG_CONFIG_HOME=tmp + "/config",
-               GTK_IM_MODULE="gtk-im-context-simple", GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="1")
-    shown = lambda name: subprocess.run(["xdotool", "search", "--onlyvisible", "--name", name], env=env, capture_output=True).stdout.split()
+    xvfb, disp = start_xvfb(1600, 1000)
+    env = dict(os.environ, DISPLAY=disp, REGIONSHOT_DIR=tmp, XDG_CONFIG_HOME=tmp + "/config",
+               **PLAIN_GTK)
+    shown = lambda name: visible(name, env)
     app = None; own = tmp + "/bin/regionshot"  # a copy, to be replaced while it runs
     def install():
         os.makedirs(tmp + "/bin", exist_ok=True)

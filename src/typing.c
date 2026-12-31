@@ -101,8 +101,6 @@ static void unscroll(GtkWidget *v) {
 }
 
 static void on_preedit(GtkTextView *v, const char *s, gpointer unused) {
-    (void)v;
-    (void)unused;
     g_free(preedit);
     preedit = g_strdup(s);
     typing_place();

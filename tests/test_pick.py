@@ -1,11 +1,17 @@
 """Picking windows and monitors, on a private virtual display that keeps window contents as a compositor does."""
-import glob, os, shutil, subprocess, sys, tempfile, time
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
 
 from PIL import Image, ImageGrab
 from Xlib import X, Xatom, display
 from Xlib.ext import composite
 
-from test_capture import BIN, overlay_shown, wait
+from common import BIN, overlay_shown, start_xvfb, wait
 
 W, H = 1600, 900
 
@@ -13,9 +19,7 @@ W, H = 1600, 900
 def main():
     keep = sys.argv[1] if len(sys.argv) > 1 else None
     tmp = tempfile.mkdtemp(prefix="regionshot-pick-test-")
-    rd, wr = os.pipe()
-    xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(wr), "-screen", "0", f"{W}x{H}x24", "-noreset"], pass_fds=[wr], stderr=subprocess.DEVNULL)
-    disp = ":" + os.read(rd, 16).decode().strip()
+    xvfb, disp = start_xvfb(W, H)
     env = dict(os.environ, DISPLAY=disp, REGIONSHOT_DIR=tmp)
     app = None
     try:
@@ -99,6 +103,21 @@ def main():
             low.map(); low.configure(sibling=high, stack_mode=X.Below); d.sync()
         root.change_property(A("_NET_CLIENT_LIST_STACKING"), Xatom.WINDOW, 32, [w.id for w in (under, low, high, shadow, gone)]); d.sync()
         print("a click in area mode; the strip and the preview; a window that closes meanwhile")
+
+        # wholly off the screen: from the strip it is had whole where a compositor has it, and else a click does nothing
+        far = window(5000, 100, 300, 200, 0x123456); d.sync()
+        root.change_property(A("_NET_CLIENT_LIST_STACKING"), Xatom.WINDOW, 32, [low.id, far.id]); d.sync()
+        two = (600 - 48 - 24 + 10) // 2 - 10; two = min(two, 168)
+        first = 1000 + (600 - (2 * (two + 10) - 10 + 24)) // 2 + 12 + two // 2
+        assert one(shoot("window", ("mousemove", first, cell(0)[1]), ("click", 1)), (300, 200), (0x12, 0x34, 0x56)), "off the screen"
+        me.destroy(); d.sync()  # no compositor any more
+        old = shots(); subprocess.run([BIN, "window"], env=env, check=True); wait(overlay, "overlay"); time.sleep(0.2)
+        x("mousemove", first, cell(0)[1], "click", 1); time.sleep(0.3)
+        assert app.poll() is None and overlay() and shots() == old, "nothing to be had: keep waiting"
+        x("key", "Escape"); wait(lambda: not overlay(), "overlay gone")
+        me = root.create_window(0, 0, 1, 1, 0, s.root_depth); me.set_selection_owner(A("_NET_WM_CM_S0"), X.CurrentTime)
+        root.change_property(A("_NET_CLIENT_LIST_STACKING"), Xatom.WINDOW, 32, [w.id for w in (under, low, high, shadow, gone)]); d.sync()
+        print("a window wholly off the screen")
 
         # the bar: the mouse is on the right monitor, so it is at that one's foot (at 96 dpi)
         bx = lambda i: 1000 + (600 - 188) // 2 + 6 + 44 * i + 22

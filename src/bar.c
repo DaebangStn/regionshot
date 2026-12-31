@@ -29,7 +29,8 @@ static double glyph(Mode mode, double x, double y) {
     case SCREEN:
         return fmin(outline(rounded(x, y + 1.5, 9, 6, 1.5)), rounded(x, y - 7.5, 4, 0.75, 0.75));
     default: {
-        double left = outline(rounded(x + 5.6, y + 1.5, 4.6, 5, 1.2)), right = outline(rounded(x - 5.6, y + 1.5, 4.6, 5, 1.2));
+        double left = outline(rounded(x + 5.6, y + 1.5, 4.6, 5, 1.2));
+        double right = outline(rounded(x - 5.6, y + 1.5, 4.6, 5, 1.2));
         return fmin(fmin(left, right), rounded(x, y - 7.5, 6, 0.75, 0.75));
     }
     }
@@ -65,7 +66,7 @@ static uint32_t *raster(int w, int h, double radius, uint32_t rgb, uint32_t (*pi
     return px;
 }
 
-Layer rounded_layer(int w, int h, double radius, uint32_t rgb) {
+static Layer rounded_layer(int w, int h, double radius, uint32_t rgb) {
     uint32_t *px = raster(w, h, radius, rgb, NULL);
     Layer l = layer_upload(px, w, h);
     free(px);
@@ -123,7 +124,8 @@ static int cell_width(int windows, int room) {
 Rect strip_place(Rect m, Rect bar, int windows) {
     if (!windows || !bar.w) return (Rect){0};
     int cell = cell_width(windows, m.w - 48 * ui);
-    Rect s = {.w = windows * (cell + CELL_GAP * ui) - CELL_GAP * ui + 2 * STRIP_PAD * ui, .h = (CELL_H + 2 * STRIP_PAD) * ui};
+    Rect s = {.w = windows * (cell + CELL_GAP * ui) - CELL_GAP * ui + 2 * STRIP_PAD * ui,
+              .h = (CELL_H + 2 * STRIP_PAD) * ui};
     s.x = m.x + (m.w - s.w) / 2;
     s.y = bar.y - s.h - STRIP_FOOT * ui;
     return cell >= CELL_LEAST * ui && s.y >= m.y ? s : (Rect){0};
@@ -136,7 +138,10 @@ int strip_cell(Rect strip, int windows, int x, int y) { /* a gap belongs to its 
 }
 
 void strip_load(Rect strip, Targets ts, int i) {
-    if (strip.w) target_load(&ts.t[i], cell_width(ts.n, strip.w), CELL_H * ui, ICON * ui);
+    Target *t = &ts.t[i];
+    if (!strip.w || t->loaded) return;
+    target_load(t, cell_width(ts.n, strip.w), CELL_H * ui, ICON * ui);
+    if (t->thumb.pixmap) t->mask = rounded_layer(t->thumb.w, t->thumb.h, THUMB_RADIUS, 0xffffff);
 }
 
 static Layer strip_panel;

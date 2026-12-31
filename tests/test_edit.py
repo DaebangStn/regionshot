@@ -1,9 +1,14 @@
 """Drives the editor with a real mouse and keyboard on a private virtual display at 200 % scaling."""
-import os, shutil, subprocess, sys, tempfile, time
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
 
 from PIL import Image, ImageGrab
 
-from test_capture import BIN, PASTE, wait
+from common import BIN, PLAIN_GTK, paste, set_dpi, start_xvfb, visible as windows, wait
 
 W, H = 1000, 600
 CORNER = (255, 0, 254)
@@ -17,11 +22,9 @@ def near(a, b, tol=6):
 def main():
     keep = sys.argv[1] if len(sys.argv) > 1 else None  # a folder for screenshots of the window
     tmp = tempfile.mkdtemp(prefix="regionshot-edit-test-")
-    rd, wr = os.pipe()
-    xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(wr), "-screen", "0", "2800x1700x24", "-noreset"], pass_fds=[wr], stderr=subprocess.DEVNULL)
-    disp = ":" + os.read(rd, 16).decode().strip()
-    env = dict(os.environ, DISPLAY=disp, REGIONSHOT_DIR=tmp, GDK_SCALE="2", GDK_DPI_SCALE="0.5", GTK_IM_MODULE="gtk-im-context-simple",
-               XDG_CONFIG_HOME=tmp + "/config", GTK_THEME="Yaru:dark", NO_AT_BRIDGE="1", GTK_USE_PORTAL="0", GIO_USE_VFS="local", GSETTINGS_BACKEND="memory")
+    xvfb, disp = start_xvfb(2800, 1700)
+    env = dict(os.environ, DISPLAY=disp, REGIONSHOT_DIR=tmp, GDK_SCALE="2", GDK_DPI_SCALE="0.5",
+               XDG_CONFIG_HOME=tmp + "/config", GTK_THEME="Yaru:dark", GTK_USE_PORTAL="0", GIO_USE_VFS="local", **PLAIN_GTK)
     run = lambda *a: subprocess.run(a, env=env, check=True, capture_output=True).stdout.decode()
     key = lambda *k: (run("xdotool", "key", "--delay", "30", *k), time.sleep(0.15))
     screen = lambda: ImageGrab.grab(xdisplay=disp).convert("RGB")
@@ -36,11 +39,11 @@ def main():
         original = open(src, "rb").read()
         img.resize((400, 240)).save(tmp + "/20260101-000000.png")
         img.save(tmp + "/unrelated.png")
-        subprocess.run(["xrdb", "-merge"], input=b"Xft.dpi: 192\n", env=env, check=True)
+        set_dpi(192, env)
         procs.append(subprocess.Popen([BIN, "--resident", "--no-edit"], env=env, stderr=subprocess.DEVNULL))
         ed = subprocess.Popen([BIN + "-edit", src], env=env, stderr=subprocess.PIPE)
         procs.append(ed)
-        visible = lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "20260102"], env=env, capture_output=True).stdout.split()
+        visible = lambda: windows("20260102", env)
         win = wait(visible, "window")[0].decode()
         run("xdotool", "windowfocus", win)
         time.sleep(1)
@@ -114,7 +117,7 @@ def main():
         print("move, resize, delete, undo, redo")
 
         key("ctrl+c")
-        data = subprocess.run(["python3", "-c", PASTE], env=env, check=True, capture_output=True, timeout=10).stdout
+        data = paste(env)
         assert data == open(tmp + "/20260102-030405-edit.png", "rb").read(), "clipboard"
         key("c"); drag((40, 40), (540, 440))
         assert result().size == (500, 400), "crop"
@@ -192,12 +195,27 @@ def main():
         before, paths = run("xdotool", "getwindowname", win), []
         for y in range(top + 40, int(geo["Y"]) + int(geo["HEIGHT"]) - 10, 70):
             run("xdotool", "mousemove", str(right - 130), str(y), "click", "3"); time.sleep(0.12)
-            p = run("python3", "-c", PASTE.replace("image/png", "UTF8_STRING"))
+            p = paste(env, "UTF8_STRING").decode()
             if p not in paths: paths.append(p)
             if y == top + 40 and keep: screen().save(keep + "/strip-names.png")
         assert paths == [tmp + "/" + n for n in ("20260103-000000.png", "20260103-000000-edit.png", "20260102-030405.png", "20260102-030405-edit.png", "20260101-000000.png")][:len(paths)] and len(paths) >= 3, paths
         assert run("xdotool", "getwindowname", win) == before, "a right click opens nothing"
         print("a right click in the strip copies the path;", len(paths), "files")
+
+        # the picture in the strip follows the file, also of an edited copy that is opened and saved over
+        copy = "20260103-000000-edit.png"
+        subprocess.run([BIN + "-edit", tmp + "/" + copy], env=env, check=True, timeout=10); time.sleep(0.6)
+        cell = lambda: screen().crop((right - 250, top - 40, right - 10, top + 360))
+        old = cell()
+        key("r"); drag((5, 5), (990, 590)); key("f"); saved(tmp + "/" + copy)
+        wait(lambda: sum(a != b for a, b in zip(cell().getdata(), old.getdata())) > 5000, "a new small picture", 5)
+        # looked at again, its marks are part of the picture: a marker saved once more does not get darker
+        key("Escape", "m"); drag((100, 300), (900, 300)); yellow = saved(tmp + "/" + copy).getpixel((500, 300))
+        for name in (plain, tmp + "/" + copy):
+            subprocess.run([BIN + "-edit", name], env=env, check=True, timeout=10); time.sleep(0.4)
+        assert saved(tmp + "/" + copy).getpixel((500, 300)) == yellow, "marks are drawn twice"
+        key("r", "f", "v"); subprocess.run([BIN + "-edit", plain], env=env, check=True, timeout=10); time.sleep(0.5)
+        print("the strip shows what is in the file now")
 
         # Ctrl+W: off the list, on to the next; the file and the marks stay
         title = lambda: run("xdotool", "getwindowname", win).strip()
@@ -228,9 +246,14 @@ def main():
         assert near(result().getpixel((70, 130)), RED), "marks survive closing the window"
         key("ctrl+c"); time.sleep(0.5)  # takes the clipboard back from the path copied above
         key("ctrl+q")
-        data = subprocess.run(["python3", "-c", PASTE], env=env, check=True, capture_output=True, timeout=10).stdout
+        data = paste(env)
         assert data[:4] == b"\x89PNG", "the clipboard outlives the window"
         print("one window; marks outlive switching and closing; the clipboard outlives the window")
+        procs[0].kill(); procs[0].wait()  # without the capture process the editor holds the clipboard itself
+        subprocess.run([BIN + "-edit"], env=env, check=True, timeout=10); wait(visible, "window"); time.sleep(0.4)
+        run("xdotool", "windowfocus", win); time.sleep(0.2); key("ctrl+c"); time.sleep(0.3)
+        assert paste(env)[:4] == b"\x89PNG", "copy without the capture process"
+        print("copy without the capture process")
         ed.terminate(); ed.wait(5)
         err = ed.stderr.read().decode()
         assert "CRITICAL" not in err and "WARNING" not in err, err

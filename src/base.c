@@ -47,9 +47,7 @@ double now_ms(void) {
 }
 
 void trace(const char *format, ...) {
-    static int on = -1;
-    if (on < 0) on = getenv("REGIONSHOT_TRACE") != NULL;
-    if (!on) return;
+    if (!getenv("REGIONSHOT_TRACE")) return;
     char what[PATH_MAX + 64];
     va_list args;
     va_start(args, format);
@@ -61,8 +59,7 @@ void trace(const char *format, ...) {
 /* ---- threads ---- */
 
 int parts_for(size_t work, size_t least) {
-    static long cpus;
-    if (!cpus) cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     size_t n = work / least;
     if (n > MAX_PARTS) n = MAX_PARTS;
     if (cpus > 0 && n > (size_t)cpus) n = cpus;
@@ -109,12 +106,14 @@ bool start_program(const char *name, const char *arg) {
     path[n] = 0;
     /* Only the folder counts: once a new version is installed over a running one, the name ends in " (deleted)". */
     char *base = strrchr(path, '/') + 1;
-    if ((size_t)snprintf(base, path + sizeof path - base, "%s", name) >= (size_t)(path + sizeof path - base)) return false;
+    size_t room = path + sizeof path - base;
+    if ((size_t)snprintf(base, room, "%s", name) >= room) return false;
 
+    signal(SIGCHLD, SIG_IGN); /* so that it leaves no zombie */
     posix_spawnattr_t attr;
     sigset_t defaults;
     sigemptyset(&defaults);
-    sigaddset(&defaults, SIGCHLD); /* ignored here, which a child would inherit */
+    sigaddset(&defaults, SIGCHLD); /* a child would inherit that they are ignored */
     sigaddset(&defaults, SIGPIPE);
     posix_spawnattr_init(&attr);
     posix_spawnattr_setsigdefault(&attr, &defaults);

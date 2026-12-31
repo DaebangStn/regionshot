@@ -1,8 +1,9 @@
 # regionshot
 
-Press the key, the screen freezes, pick what to capture: it is on the clipboard and in
-`~/Pictures/YYYYMMDD-HHMMSS.png`, and opens in the editor. X11 only. Original pixels, with the screen's DPI
-(`Xft.dpi`) written into the PNG.
+Press the key, the screen freezes, pick what to capture: it is on the clipboard and in the folder for pictures as
+`YYYYMMDD-HHMMSS.png`, and opens in the editor. Original pixels, with the screen's DPI (`Xft.dpi`) written into the PNG.
+
+X11 only: a Wayland session does not let a program see the screen this way. The interface is in Korean.
 
 | | on the bar | command |
 |---|---|---|
@@ -29,16 +30,30 @@ Esc or right click cancels.
 - Tray icon: click for the menu (the four captures, open the editor, quit), double click opens the editor, middle click
   captures. `regionshot --resident --no-edit` does without the editor and its icon.
 
-## Build
+## Install
 
-`make install` puts both programs in `~/.local/bin`. Bind a key to `regionshot`, autostart `regionshot --resident`.
+    sudo apt install make gcc pkg-config libx11-dev libxrender-dev libxrandr-dev libxcomposite-dev libgl-dev zlib1g-dev libgtk-3-dev
+    make install
 
-- Needs `libx11-dev libxrender-dev libxrandr-dev libxcomposite-dev libgl-dev zlib1g-dev libgtk-3-dev`. At run time the
-  capture program needs only libGL and those X libraries, the editor GTK 3; zlib is linked in.
-- `make test` runs every test on private virtual displays (Xvfb, xdotool, xrdb, python3 with PIL and python-xlib) and a
-  private D-Bus. `make test SAN=1 O=build/san` does so with the address and undefined behaviour sanitizers.
+puts both programs in `~/.local/bin`; `make install PREFIX=/usr/local` elsewhere, `make uninstall` takes them away, `make deb`
+makes a package in `build/`. Then, in the desktop's settings, bind a key to `regionshot` and add
+`regionshot --resident` to the programs started at login. Without the latter the first capture starts it, 0.3 s later.
+
+| where | what |
+|---|---|
+| `$REGIONSHOT_DIR` | the folder for captures, instead of the desktop's folder for pictures |
+| `~/.config/regionshot/` | what each tool draws with, and which captures were taken off the strip |
+
+At run time the capture program needs only libGL and the X libraries, the editor GTK 3; zlib is linked in.
+
+## Work on it
+
+- `make test` runs every test on private virtual displays and a private D-Bus: `xvfb xdotool x11-xserver-utils dbus procps
+  python3-pil python3-xlib python3-gi yaru-theme-gtk fonts-noto-cjk`. `make test SAN=1 O=build/san` does so with the
+  address and undefined behaviour sanitizers.
 - `make bench` measures on the real screen how long the user waits for what, with a build of another name that leaves the
   installed one and the clipboard alone.
+- A release: `VERSION` in the `Makefile`, `CHANGELOG.md`, `make test`, a tag `v<version>`, and `make deb dist` for its files.
 
 ## How it works
 
@@ -47,9 +62,10 @@ Two programs that talk over local sockets and shared memory (`src/ipc.h`):
 - `regionshot`: the command, and the resident process it pokes, which keeps the GL context and the clipboard
   (`src/regionshot.c`). `pick` is the overlay, `bar` the bars on it, `target` the windows and monitors, `screen` freezes
   the screen and reads pixels back, `x11` draws inside the X server, `clipboard` and `file` are where a capture goes.
-- `regionshot-edit`: the editor and the tray icon (`src/edit.c`). `window` with `icons` and `style`, `canvas` with
-  `typing`, `list` is the strip, `doc` an open capture with its undo, `item` one mark, `shrink` makes images smaller,
-  `tray` the icon.
+- `regionshot-edit`: the editor and the tray icon (`src/edit.c`). `window` puts it together: `actions` is what buttons and
+  keys do, `options` the pill with colour and size, `list` the strip, `canvas` the image, on which `mouse`, `handles` and
+  `typing` work. `doc` is an open capture with its undo, `item` one mark, `style` what each tool draws with, `shrink`
+  makes images smaller, `tray` is the icon.
 
 Between captures no image is kept in memory, neither by the resident process nor on the graphics card; while the editor's
 window is open it holds the one capture it shows. The target is under 100 ms for everything the user waits for; it is not

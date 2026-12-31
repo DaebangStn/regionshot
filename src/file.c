@@ -5,11 +5,12 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "folder.h"
 
 static bool too_long(void) {
     errno = ENAMETOOLONG;
@@ -17,10 +18,8 @@ static bool too_long(void) {
 }
 
 bool file_name(char *path, size_t room) {
-    const char *dir = getenv("REGIONSHOT_DIR"), *home = getenv("HOME");
     char folder[PATH_MAX - 64], stamp[32], again[16] = "";
-    int n = dir ? snprintf(folder, sizeof folder, "%s", dir) : snprintf(folder, sizeof folder, "%s/Pictures", home ? home : "");
-    if (n >= (int)sizeof folder) return too_long();
+    if (!captures_folder(folder, sizeof folder)) return too_long();
     mkdir(folder, 0755); /* usually there already */
     time_t now = time(NULL);
     struct tm t;

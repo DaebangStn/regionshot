@@ -5,7 +5,7 @@
 #include <stdlib.h>
 
 Display *dpy;
-Window root;
+Window root, own_window;
 int root_depth, dpi = 96;
 double ui = 1;
 
@@ -38,6 +38,7 @@ void x_open(void) {
     root_depth = DefaultDepth(dpy, DefaultScreen(dpy));
     int event, error;
     if (!XRenderQueryExtension(dpy, &event, &error)) die("the X server has no RENDER extension");
+    own_window = XCreateSimpleWindow(dpy, root, -1, -1, 1, 1, 0, 0, 0);
 }
 
 void x_tolerate(void) {

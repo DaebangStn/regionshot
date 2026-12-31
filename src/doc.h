@@ -14,15 +14,19 @@ typedef struct {
     State *now;
     GQueue undo, redo; /* of State */
     const void *change; /* see doc_remember */
+    gboolean replaced;  /* the file has been saved over: only the image here is still without the marks */
+    gboolean changed;   /* since then */
 } Doc;
 
-cairo_surface_t *image_load(const char *path);                         /* NULL: it cannot */
+cairo_surface_t *image_load(const char *path);            /* NULL: it cannot */
+cairo_surface_t *image_shrunk(cairo_surface_t *image, double scale, int w, int h); /* see image_shrink */
 cairo_surface_t *image_from_shared(int fd, int w, int h); /* the same; takes fd over */
 
 /* Opens a capture. image: its pixels, or NULL to load the file; taken over. Marks made earlier are still there.
  * NULL: the file cannot be read. */
 Doc *doc_open(const char *path, cairo_surface_t *image);
-void doc_close(Doc *d); /* off the canvas; what has marks is kept until the program ends */
+void doc_close(Doc *d); /* off the canvas; its marks are kept until the program ends, if there is a file they belong to */
+void doc_saved(Doc *d, const char *path); /* to be called when the marked image has been written there */
 
 Item *doc_item(const Doc *d, int k);
 /* To be called before each change. Consecutive changes with the same tag (turning a slider) make one undo step; NULL:

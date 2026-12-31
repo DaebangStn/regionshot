@@ -8,7 +8,8 @@ typedef struct {
     Time time;  /* of the event that ended it */
 } Picked;
 
-/* `idle` is called once, when the overlay is up and nothing else is to be done. Events of the connection that are not for the overlay go to `other`. False: cancelled. The overlay stays until
- * pick_close(), which does nothing if there is none. */
+/* false: cancelled. The overlay stays until pick_close(), which does nothing if there is none.
+ * idle: called once, when the overlay is up and nothing else is to be done.
+ * other: gets the events of the connection that are not for the overlay. */
 bool pick(Mode mode, Picked *picked, void (*idle)(void), void (*other)(XEvent *e));
 void pick_close(void);

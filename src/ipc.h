@@ -3,7 +3,7 @@
 #pragma once
 #include "base.h"
 
-#define CAPTURE_SOCKET APP_NAME      /* the resident capture process */
+#define CAPTURE_SOCKET APP_NAME        /* the resident capture process */
 #define EDITOR_SOCKET APP_NAME "-edit" /* the editor */
 
 enum {
@@ -17,7 +17,7 @@ enum {
 
 typedef struct {
     int32_t what;
-    int32_t w, h;  /* MSG_PICTURE: the size of the picture in the shared memory */
+    int32_t w, h; /* MSG_PICTURE: the size of the picture in the shared memory */
     uint32_t time; /* MSG_PICTURE: the X server's, of the event that asked for it; 0: not known */
     char text[4096 + 256]; /* a path, with a few words around it */
 } Message;

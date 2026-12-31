@@ -8,6 +8,9 @@
 #ifndef APP_NAME
 #define APP_NAME "regionshot"
 #endif
+#ifndef VERSION
+#define VERSION "(development)"
+#endif
 
 typedef struct {
     uint8_t *p;
@@ -27,5 +30,5 @@ enum { MAX_PARTS = 8 };
 int parts_for(size_t work, size_t least); /* how many parts are worth it for that much work, at least `least` each */
 void parallel(int parts, void (*part)(void *ctx, int i), void *ctx);
 
-/* Starts a program from this program's own folder. */
+/* Starts a program from this program's own folder; nobody waits for its end. */
 bool start_program(const char *name, const char *arg);

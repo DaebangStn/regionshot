@@ -14,6 +14,7 @@ Rect rect_meet(Rect a, Rect b); /* w or h <= 0: they do not */
 
 extern Display *dpy;
 extern Window root;
+extern Window own_window; /* 1x1, never shown: it owns the clipboard */
 extern int root_depth;
 extern int dpi;   /* the screen's, at the last screen_freeze() */
 extern double ui; /* screen pixels per unit of the interface: 1 at 96 dpi */

@@ -10,6 +10,7 @@
 #include "screen.h"
 
 enum { EDGE = 2, LEAST_DRAG = 3, GRAB_PATIENCE_MS = 3000 };
+enum { MOUSE_EVENTS = ButtonPressMask | ButtonReleaseMask | PointerMotionMask };
 #define DIM 0x80000000u
 #define ACCENT 0xff0a84ffu
 
@@ -59,7 +60,7 @@ static void open_overlay(Picker *p) {
     picture_fill(p->dim.picture, DIM, p->full);
     p->cursor = XCreateFontCursor(dpy, XC_crosshair);
     XSetWindowAttributes a = {.override_redirect = True, .background_pixmap = p->dim.pixmap, .cursor = p->cursor,
-                              .event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | KeyPressMask};
+                              .event_mask = ExposureMask | KeyPressMask | MOUSE_EVENTS};
     p->win = XCreateWindow(dpy, root, 0, 0, screen.w, screen.h, 0, root_depth, InputOutput,
                            DefaultVisual(dpy, DefaultScreen(dpy)),
                            CWOverrideRedirect | CWBackPixmap | CWCursor | CWEventMask, &a);
@@ -106,9 +107,10 @@ static void place_bars(Picker *p) { /* on the monitor with the mouse */
 /* The key's own grab lasts until it is let go, so this is asked again until both are ours. */
 static void grab(Picker *p) {
     if (!p->pointer)
-        p->pointer = XGrabPointer(dpy, p->win, False, ButtonPressMask | ButtonReleaseMask | PointerMotionMask, GrabModeAsync,
-                                  GrabModeAsync, None, p->cursor, CurrentTime) == GrabSuccess;
-    if (!p->keyboard) p->keyboard = XGrabKeyboard(dpy, p->win, False, GrabModeAsync, GrabModeAsync, CurrentTime) == GrabSuccess;
+        p->pointer = XGrabPointer(dpy, p->win, False, MOUSE_EVENTS, GrabModeAsync, GrabModeAsync, None, p->cursor,
+                                  CurrentTime) == GrabSuccess;
+    if (!p->keyboard)
+        p->keyboard = XGrabKeyboard(dpy, p->win, False, GrabModeAsync, GrabModeAsync, CurrentTime) == GrabSuccess;
 }
 
 /* ---- picking ---- */
@@ -135,9 +137,11 @@ static void set_mode(Picker *p, Mode mode) {
 
 static void take(Picker *p, Target *t) {
     target_freeze(t);
+    Rect r = t->own.pixmap ? t->r : rect_meet(t->r, p->full);
+    if (r.w <= 0 || r.h <= 0) return; /* wholly off the screen, and nobody has its content */
+    p->out->rect = r;
     p->out->own = t->own;
     t->own = (Layer){0};
-    p->out->rect = p->out->own.pixmap ? t->r : rect_meet(t->r, p->full);
     p->state = PICKED;
 }
 

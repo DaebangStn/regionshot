@@ -8,7 +8,8 @@ typedef struct {
     Window top;  /* the window's child of the root, frame included */
     bool hidden; /* partly under others or off the screen, so the frozen screen does not have all of it */
     Layer own;   /* then: its whole content, r.w x r.h, once target_freeze() has been called */
-    Layer thumb, mask; /* a small picture with the program's icon, and its rounded shape; from target_load() */
+    Layer thumb; /* a small picture with the program's icon, once target_load() has been called */
+    Layer mask;  /* its rounded shape (bar.c) */
     bool loaded;
 } Target;
 

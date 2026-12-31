@@ -1,0 +1,11 @@
+Package: regionshot
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: DaebangStn <DaebangStn@users.noreply.github.com>
+Section: graphics
+Priority: optional
+Depends: @DEPENDS@
+Homepage: https://github.com/DaebangStn/regionshot
+Description: fast region, window and monitor capture for X11
+ Press the key, the screen freezes, pick what to capture: it is on the
+ clipboard and in the folder for pictures, and opens in a small editor.

@@ -1,12 +1,15 @@
-/* regionshot-edit: look through the captures in ~/Pictures and mark them up.
+/* regionshot-edit: look through the captures and mark them up.
  *
  * One process, which stays in the tray: closing the window only hides it, with the marks kept. Captures come from the
  * capture process as shared memory, files from the command line. */
 #include <gdk/gdkx.h>
 #include <glib-unix.h>
+#include <limits.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "editor.h"
+#include "folder.h"
 #include "ipc.h"
 
 Editor ed = {.selected = -1, .tool = RECT};
@@ -28,8 +31,6 @@ static void on_message(const Message *m, int fd) {
 }
 
 static gboolean on_connection(int listener, GIOCondition condition, gpointer unused) {
-    (void)condition;
-    (void)unused;
     int s = ipc_accept(listener), fd;
     static Message m;
     if (s < 0) return G_SOURCE_CONTINUE;
@@ -39,10 +40,10 @@ static gboolean on_connection(int listener, GIOCondition condition, gpointer unu
 }
 
 static void on_startup(GApplication *app, gpointer unused) {
-    (void)unused;
-    const char *folder = g_getenv("REGIONSHOT_DIR");
     g_application_hold(app); /* lives on without a window */
-    ed.folder = folder ? g_strdup(folder) : g_build_filename(g_get_home_dir(), "Pictures", NULL);
+    char folder[PATH_MAX];
+    if (!captures_folder(folder, sizeof folder)) die("the captures' folder has too long a name");
+    ed.folder = g_strdup(folder);
     style_load();
     int listener = ipc_listen(EDITOR_SOCKET);
     if (listener >= 0) g_unix_fd_add(listener, G_IO_IN, on_connection, NULL);
@@ -51,24 +52,20 @@ static void on_startup(GApplication *app, gpointer unused) {
 }
 
 static void on_activate(GApplication *app, gpointer unused) {
-    (void)app;
-    (void)unused;
     if (!tray_only) window_show(NULL, NULL, 0);
     tray_only = FALSE;
 }
 
 static void on_open(GApplication *app, GFile **files, int n, const char *hint, gpointer unused) {
-    (void)app;
-    (void)hint;
-    (void)unused;
     char *path = g_file_get_path(files[n - 1]);
     if (path) window_show(path, NULL, 0);
     g_free(path);
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--version")) return puts("regionshot-edit " VERSION) < 0;
     gdk_set_allowed_backends("x11");
-    ed.app = gtk_application_new("io.github." APP_NAME ".Edit", G_APPLICATION_HANDLES_OPEN);
+    ed.app = gtk_application_new("io.github.daebangstn." APP_NAME, G_APPLICATION_HANDLES_OPEN);
     GApplication *app = G_APPLICATION(ed.app);
     g_signal_connect(app, "startup", G_CALLBACK(on_startup), NULL);
     g_signal_connect(app, "activate", G_CALLBACK(on_activate), NULL);

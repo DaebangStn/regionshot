@@ -50,7 +50,6 @@ void item_free(gpointer item) {
 }
 
 gpointer item_copy(gconstpointer item, gpointer unused) {
-    (void)unused;
     const Item *i = item;
     Item *copy = g_memdup2(i, sizeof *i);
     copy->p = g_array_copy(i->p);

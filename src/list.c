@@ -1,8 +1,7 @@
 #include "list.h"
 
+#include <glib/gstdio.h>
 #include <string.h>
-
-#include "shrink.h"
 
 enum { MOST_ROWS = 300, THUMB_W = 208, THUMB_H = 140, THUMB_RADIUS = 6 };
 
@@ -43,12 +42,7 @@ typedef struct {
 static cairo_surface_t *shrink_to_thumb(cairo_surface_t *image) {
     int w = cairo_image_surface_get_width(image), h = cairo_image_surface_get_height(image);
     double scale = MAX(1, MAX((double)w / THUMB_W, (double)h / THUMB_H)); /* never enlarged */
-    int tw = MAX(1, (int)(w / scale + 0.5)), th = MAX(1, (int)(h / scale + 0.5));
-    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, tw, th);
-    image_shrink((const uint32_t *)cairo_image_surface_get_data(image), cairo_image_surface_get_stride(image) / 4, w, h, scale,
-                 (uint32_t *)cairo_image_surface_get_data(s), cairo_image_surface_get_stride(s) / 4, tw, th);
-    cairo_surface_mark_dirty(s);
-    return s;
+    return image_shrunk(image, scale, MAX(1, (int)(w / scale + 0.5)), MAX(1, (int)(h / scale + 0.5)));
 }
 
 static cairo_surface_t *round_corners(cairo_surface_t *image, int scale) {
@@ -80,7 +74,6 @@ static gboolean job_done(gpointer data) { /* back in the main thread */
 }
 
 static void work(gpointer data, gpointer unused) {
-    (void)unused;
     Job *j = data;
     cairo_surface_t *image = j->image ? j->image : image_load(j->path);
     if (image) {
@@ -99,10 +92,8 @@ static void make_thumb(GtkListBoxRow *row) {
     j->path = g_strdup(row_path(row));
     j->widget = g_object_ref(g_object_get_data(G_OBJECT(row), "image"));
     j->scale = gtk_widget_get_scale_factor(list);
-    if (ed.doc && ed.doc->image && !strcmp(ed.doc->path, j->path)) {
+    if (ed.doc && ed.doc->image && !ed.doc->replaced && !strcmp(ed.doc->path, j->path))
         j->image = cairo_surface_reference(ed.doc->image);
-        g_object_set_data(G_OBJECT(row), "from memory", row);
-    }
     g_thread_pool_push(workers, j, NULL);
 }
 
@@ -113,6 +104,11 @@ void list_shown(void) {
 }
 
 /* ---- rows ---- */
+
+static gpointer time_of_file(const char *path) { /* only to see whether it is still the same */
+    GStatBuf s;
+    return g_stat(path, &s) ? NULL : GSIZE_TO_POINTER((gsize)s.st_mtim.tv_sec * 1000000000u + s.st_mtim.tv_nsec);
+}
 
 static void add_row(const char *name, int at) {
     GtkWidget *row = gtk_list_box_row_new(), *image = gtk_image_new(), *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
@@ -125,7 +121,9 @@ static void add_row(const char *name, int at) {
     gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 0);
     gtk_container_add(GTK_CONTAINER(row), box);
     gtk_widget_set_tooltip_text(row, tip);
-    g_object_set_data_full(G_OBJECT(row), "path", g_build_filename(ed.folder, name, NULL), g_free);
+    char *path = g_build_filename(ed.folder, name, NULL);
+    g_object_set_data(G_OBJECT(row), "time", time_of_file(path));
+    g_object_set_data_full(G_OBJECT(row), "path", path, g_free);
     g_object_set_data(G_OBJECT(row), "image", image);
     gtk_widget_show_all(row);
     gtk_list_box_insert(GTK_LIST_BOX(list), row, at);
@@ -176,16 +174,12 @@ const char *list_newest(void) {
 }
 
 static void on_folder(GFileMonitor *m, GFile *f, GFile *other, GFileMonitorEvent event, gpointer unused) {
-    (void)m;
-    (void)other;
-    (void)unused;
     if (event == G_FILE_MONITOR_EVENT_CHANGED || event == G_FILE_MONITOR_EVENT_CREATED) return; /* not finished yet */
     char *path = g_file_get_path(f), *name = g_path_get_basename(path);
     if (is_capture(name)) {
         GtkListBoxRow *r = event == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT ? row_of(path, NULL) : NULL;
-        /* Written anew: a new row, with a new picture. Unless its picture was made from what is only now in the file. */
-        if (r && g_object_get_data(G_OBJECT(r), "from memory")) g_object_set_data(G_OBJECT(r), "from memory", NULL);
-        else if (r) gtk_widget_destroy(GTK_WIDGET(r));
+        /* Written anew: a new row, with a new picture. */
+        if (r && g_object_get_data(G_OBJECT(r), "time") != time_of_file(path)) gtk_widget_destroy(GTK_WIDGET(r));
         list_sync();
         list_mark();
     }
@@ -204,7 +198,8 @@ static void load_hidden(void) {
         char **names = g_strsplit(text, "\n", -1);
         for (char **n = names; *n; n++) {
             char *file = g_build_filename(ed.folder, *n, NULL);
-            if (**n && g_file_test(file, G_FILE_TEST_EXISTS)) g_hash_table_add(hidden, g_strdup(*n)); /* deleted ones are forgotten */
+            gboolean there = **n && g_file_test(file, G_FILE_TEST_EXISTS); /* deleted ones are forgotten */
+            if (there) g_hash_table_add(hidden, g_strdup(*n));
             g_free(file);
         }
         g_strfreev(names);
@@ -244,21 +239,19 @@ const char *list_dismiss(const char *path) {
 }
 
 void list_restore(const char *path) {
-    char *name = g_path_get_basename(path);
-    if (g_hash_table_remove(hidden, name)) save_hidden();
+    char *name = g_path_get_basename(path), *folder = g_path_get_dirname(path);
+    if (!strcmp(folder, ed.folder) && g_hash_table_remove(hidden, name)) save_hidden();
+    g_free(folder);
     g_free(name);
 }
 
 /* ---- the widget ---- */
 
 static void on_row(GtkListBox *l, GtkListBoxRow *r, gpointer unused) {
-    (void)l;
-    (void)unused;
     window_open(row_path(r), NULL);
 }
 
 static gboolean on_press(GtkWidget *l, GdkEventButton *e, gpointer unused) { /* right click: copy the file's path */
-    (void)unused;
     if (e->type != GDK_BUTTON_PRESS || e->button != GDK_BUTTON_SECONDARY) return FALSE;
     GtkListBoxRow *r = gtk_list_box_get_row_at_y(GTK_LIST_BOX(l), e->y);
     if (!r) return FALSE;

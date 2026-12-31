@@ -1,0 +1,20 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make gcc pkg-config dpkg-dev desktop-file-utils \
+            libx11-dev libxrender-dev libxrandr-dev libxcomposite-dev libgl-dev zlib1g-dev libgtk-3-dev \
+            xvfb xdotool x11-xserver-utils libgl1-mesa-dri dbus procps python3-pil python3-xlib python3-gi \
+            gir1.2-glib-2.0 yaru-theme-gtk fonts-noto-cjk fonts-ubuntu
+      - run: make -j4 CFLAGS='-O3 -g -Werror'
+      - run: make test
+      - run: make test SAN=1 O=build/san
+      - run: make deb && sudo apt-get install -y ./build/regionshot_*.deb && regionshot --version && regionshot-edit --version

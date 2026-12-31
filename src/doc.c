@@ -1,7 +1,10 @@
 #include "doc.h"
 
+#include <string.h>
+
 #include "ipc.h"
 #include "png.h"
+#include "shrink.h"
 
 static GHashTable *kept; /* path -> Doc: those with marks, and the one on the canvas */
 
@@ -24,6 +27,15 @@ cairo_surface_t *image_load(const char *path) {
     cairo_destroy(cr);
     cairo_surface_destroy(file);
     cairo_surface_flush(s);
+    return s;
+}
+
+cairo_surface_t *image_shrunk(cairo_surface_t *image, double scale, int w, int h) {
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+    image_shrink((const uint32_t *)cairo_image_surface_get_data(image), cairo_image_surface_get_stride(image) / 4,
+                 cairo_image_surface_get_width(image), cairo_image_surface_get_height(image), scale,
+                 (uint32_t *)cairo_image_surface_get_data(s), cairo_image_surface_get_stride(s) / 4, w, h);
+    cairo_surface_mark_dirty(s);
     return s;
 }
 
@@ -72,6 +84,7 @@ Item *doc_item(const Doc *d, int k) { return d->now->items->pdata[k]; }
 void doc_remember(Doc *d, const void *tag) {
     if (!tag || tag != d->change) g_queue_push_tail(&d->undo, state_copy(d->now));
     d->change = tag;
+    d->changed = TRUE;
     g_queue_clear_full(&d->redo, state_free);
 }
 
@@ -80,6 +93,7 @@ static gboolean step(Doc *d, GQueue *from, GQueue *to) {
     g_queue_push_tail(to, d->now);
     d->now = g_queue_pop_tail(from);
     d->change = NULL;
+    d->changed = TRUE;
     return TRUE;
 }
 gboolean doc_undo(Doc *d) { return step(d, &d->undo, &d->redo); }
@@ -117,9 +131,17 @@ Doc *doc_open(const char *path, cairo_surface_t *image) {
 
 void doc_close(Doc *d) {
     d->change = NULL;
-    if (!g_file_test(d->path, G_FILE_TEST_EXISTS)) return; /* it could not be saved: these are its only pixels */
+    if (d->replaced && d->changed) return; /* these are its only pixels */
     drop_image(d); /* its marks are small, its pixels are in the file */
-    if (g_queue_is_empty(&d->undo) && g_queue_is_empty(&d->redo)) g_hash_table_remove(kept, d->path);
+    gboolean marked = !g_queue_is_empty(&d->undo) || !g_queue_is_empty(&d->redo);
+    if (!marked || d->replaced || !g_file_test(d->path, G_FILE_TEST_EXISTS)) g_hash_table_remove(kept, d->path);
+}
+
+void doc_saved(Doc *d, const char *path) {
+    if (!strcmp(path, d->path)) {
+        d->replaced = TRUE;
+        d->changed = FALSE;
+    } else g_hash_table_remove(kept, path); /* marks made on what was there before */
 }
 
 Buf doc_encode(const Doc *d, int dpi) {

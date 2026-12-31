@@ -5,9 +5,6 @@
 
 typedef enum { AREA, WINDOW, SCREEN, ALL, MODES } Mode;
 
-/* A rounded box as a layer with transparency; radius in interface units. */
-Layer rounded_layer(int w, int h, double radius, uint32_t rgb);
-
 Rect bar_place(Rect monitor);                 /* at its foot; w = 0: no room */
 int bar_button(Rect bar, int x, int y);       /* the mode at that point, -1: outside the bar */
 void bar_draw(Picture to, Rect bar, Mode mode, int hover); /* hover: a mode, or -1 */

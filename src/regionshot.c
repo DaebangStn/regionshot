@@ -1,4 +1,4 @@
-/* regionshot: freeze the screen, pick a region, window or monitor, get it on the clipboard, in ~/Pictures and in the editor.
+/* regionshot: freeze the screen, pick a region, window or monitor, get it on the clipboard, as a file and in the editor.
  *
  * Starting GL takes ~0.3 s, so one resident process keeps it, along with the clipboard; the command only pokes that one.
  *
@@ -30,16 +30,22 @@ static const struct {
     const char *name;
     char message;
 } COMMANDS[MODES] = {
-    [AREA] = {"area", MSG_AREA}, [WINDOW] = {"window", MSG_WINDOW}, [SCREEN] = {"screen", MSG_SCREEN}, [ALL] = {"all", MSG_ALL}};
+    [AREA] = {"area", MSG_AREA},
+    [WINDOW] = {"window", MSG_WINDOW},
+    [SCREEN] = {"screen", MSG_SCREEN},
+    [ALL] = {"all", MSG_ALL},
+};
 
 static bool with_editor = true;
 static uint32_t *screen_px; /* the frozen screen's pixels, from when they are read to the end of the capture */
+
 /* ---- one capture ---- */
 
 static void read_screen(void) {
     screen_px = xmalloc((size_t)screen.w * screen.h * 4);
     layer_read(&screen, (Rect){0, 0, screen.w, screen.h}, screen_px);
 }
+
 static void forget_screen(void) {
     free(screen_px);
     screen_px = NULL;
@@ -143,11 +149,10 @@ static bool on_message(int listener) { /* false: quit */
 static int run(int first) { /* first: a mode to capture at once, or -1 */
     int listener = ipc_listen(CAPTURE_SOCKET);
     if (listener < 0) die("already running");
-    signal(SIGCHLD, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
     x_open();
     screen_open();
-    clipboard_open(gl_window);
+    clipboard_open(own_window);
     if (with_editor) start_program("regionshot-edit", "--tray");
     if (first >= 0) capture(first);
     else { /* the first readback is slower than all others: spend it now */
@@ -171,12 +176,13 @@ static int run(int first) { /* first: a mode to capture at once, or -1 */
 
 /* ---- the command ---- */
 
-static int usage(void) {
+static int usage(FILE *to) {
     fputs("usage: regionshot [area|window|screen|all]   pick a region (default), window or monitor; all: every monitor at once\n"
           "       regionshot --resident                 wait for captures (the line above starts this if needed)\n"
           "       regionshot --quit                     end the resident process\n"
-          "       --no-edit at the end of the first two: no editor and no tray icon\n", stderr);
-    return 2;
+          "       --no-edit at the end of the first two: no editor and no tray icon\n"
+          "       regionshot --version | --help\n", to);
+    return to == stdout ? 0 : 2;
 }
 
 int main(int argc, char **argv) {
@@ -184,13 +190,16 @@ int main(int argc, char **argv) {
         with_editor = false;
         argc--;
     }
-    if (argc > 2) return usage();
+    if (argc > 2) return usage(stderr);
     const char *what = argc > 1 ? argv[1] : COMMANDS[AREA].name;
-    if (!strcmp(what, "--resident")) return run(-1);
+    if (!strcmp(what, "--help")) return usage(stdout);
+    if (!strcmp(what, "--version")) return puts("regionshot " VERSION) < 0;
     if (!strcmp(what, "--quit")) return !ipc_tell(CAPTURE_SOCKET, &(Message){.what = MSG_QUIT}, -1);
+    if (getenv("WAYLAND_DISPLAY")) die("this is a Wayland session, whose screen an X11 program cannot see");
+    if (!strcmp(what, "--resident")) return run(-1);
     int mode = 0;
     while (mode < MODES && strcmp(what, COMMANDS[mode].name)) mode++;
-    if (mode == MODES) return usage();
+    if (mode == MODES) return usage(stderr);
     if (ipc_tell(CAPTURE_SOCKET, &(Message){.what = COMMANDS[mode].message}, -1)) return 0;
     pid_t child = fork(); /* none running: this becomes it */
     if (child < 0) die("fork: %s", strerror(errno));
