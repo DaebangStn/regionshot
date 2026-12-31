@@ -81,14 +81,15 @@ static int save_png(Buf b, char *path, size_t cap) {
     return 1;
 }
 
-/* The editor is its own program beside this one; a running one takes the file over (GApplication). */
+/* The editor is its own program beside this one; a running one takes the file over (GApplication).
+ * "--tray" for a path starts it with only its tray icon. */
 static void open_editor(char *path, Time when) {
     char exe[4096], id[64];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 8);
     if (n < 0) return perror("/proc/self/exe");
     strcpy(exe + n, "-edit");
     snprintf(id, sizeof id, "regionshot_TIME%lu", when); /* lets the window manager give it the focus */
-    setenv("DESKTOP_STARTUP_ID", id, 1);
+    if (when != CurrentTime) setenv("DESKTOP_STARTUP_ID", id, 1);
     sigset_t chld; sigemptyset(&chld); sigaddset(&chld, SIGCHLD);
     posix_spawnattr_t at; posix_spawnattr_init(&at);
     posix_spawnattr_setsigdefault(&at, &chld); posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF);
@@ -359,6 +360,7 @@ static int resident(int capture_now) {
     A_INCR = XInternAtom(dpy, "INCR", False);
     dpi = screen_dpi(dpy);
     init_gl();
+    if (edit) open_editor("--tray", CurrentTime);
     if (capture_now) capture();
     else { /* the first readback is slower than the rest: spend it now */
         int scr = DefaultScreen(dpy), W = DisplayWidth(dpy, scr), H = DisplayHeight(dpy, scr);

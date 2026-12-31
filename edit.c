@@ -3,6 +3,8 @@
  * Marks stay objects until export: each document keeps its untouched image, a list of items and a crop, and undo
  * is a stack of copies of that small state. Everything is drawn with cairo into image surfaces and only then put
  * on the window: cairo's X11 fallbacks read back from the server, which is very slow here (see regionshot.c).
+ *
+ * The program stays in the tray: closing the window only hides it, with the marks kept.
  */
 #define _GNU_SOURCE
 #include <gdk/gdkx.h>
@@ -24,7 +26,7 @@ typedef struct {
 } Item;
 
 typedef struct { GPtrArray *items; Box crop; } State;
-typedef struct { char *path; cairo_surface_t *img; State *cur; GQueue undo, redo; gboolean unsaved; } Doc;
+typedef struct { char *path; cairo_surface_t *img; /* only while it is on the canvas */ State *cur; GQueue undo, redo; gboolean unsaved; } Doc;
 
 static const struct { const char *name; guint key; double size, min, max; const char *color; } TOOLS[N_TOOLS] = {
     [SELECT] = {"선택  V", GDK_KEY_v, 0, 0, 0, "#ff453a"},
@@ -44,7 +46,7 @@ enum { N_SWATCHES = G_N_ELEMENTS(SWATCHES), PAD = 24, FOOT = 72 }; /* room aroun
 static GtkApplication *app;
 static GtkWidget *win, *canvas, *scroller, *list, *undo_btn, *redo_btn;
 static GtkWidget *options, *swatches, *swatch[N_SWATCHES], *size_scale, *toast_box, *toast_label, *tool_btn[N_TOOLS];
-static GHashTable *docs; /* path -> Doc with marks on it: marks survive looking at another capture */
+static GHashTable *docs; /* path -> Doc with marks on it: marks survive looking at another capture and closing the window */
 static GThreadPool *thumbs;
 static char *shots_dir;
 
@@ -677,23 +679,27 @@ static cairo_surface_t *load_png(const char *path) {
 static void doc_free(gpointer v) {
     Doc *d = v;
     g_queue_clear_full(&d->undo, state_free); g_queue_clear_full(&d->redo, state_free); state_free(d->cur);
-    cairo_surface_destroy(d->img); g_free(d->path); g_free(d);
+    g_clear_pointer(&d->img, cairo_surface_destroy); g_free(d->path); g_free(d);
 }
 
 static void open_doc(const char *path) {
     end_text();
     if (doc && !strcmp(doc->path, path)) return;
     Doc *d = g_hash_table_lookup(docs, path);
+    cairo_surface_t *img = load_png(path);
+    if (!img) { char *m = g_strdup_printf("열 수 없음: %s", path); toast(m); g_free(m); return; }
     if (!d) {
-        cairo_surface_t *img = load_png(path);
-        if (!img) { char *m = g_strdup_printf("열 수 없음: %s", path); toast(m); g_free(m); return; }
         d = g_new0(Doc, 1);
-        d->path = g_strdup(path); d->img = img;
+        d->path = g_strdup(path);
         d->cur = g_new(State, 1);
         *d->cur = (State){g_ptr_array_new_with_free_func(item_free), {0, 0, cairo_image_surface_get_width(img), cairo_image_surface_get_height(img)}};
         g_hash_table_insert(docs, d->path, d);
     }
-    if (doc && g_queue_is_empty(&doc->undo) && g_queue_is_empty(&doc->redo)) g_hash_table_remove(docs, doc->path);
+    d->img = img;
+    if (doc) {
+        g_clear_pointer(&doc->img, cairo_surface_destroy); /* its marks are small, its pixels are in the file */
+        if (g_queue_is_empty(&doc->undo) && g_queue_is_empty(&doc->redo)) g_hash_table_remove(docs, doc->path);
+    }
     doc = d; sel = -1; drag = IDLE; fit = TRUE; undo_tag = NULL;
     g_clear_pointer(&small, cairo_surface_destroy);
     refresh();
@@ -830,6 +836,14 @@ static void on_folder(GFileMonitor *m, GFile *f, GFile *o, GFileMonitorEvent e, 
 static void do_undo(void) { end_text(); if (doc) step(&doc->undo, &doc->redo); }
 static void do_redo(void) { end_text(); if (doc) step(&doc->redo, &doc->undo); }
 
+static void save_style(void);
+static gboolean hide(void) { /* the window's close button too */
+    end_text();
+    save_style();
+    gtk_widget_hide(win);
+    return TRUE;
+}
+
 static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer u) {
     (void)w; (void)u;
     guint k = gdk_keyval_to_lower(e->keyval); gboolean ctrl = e->state & GDK_CONTROL_MASK, shift = e->state & GDK_SHIFT_MASK;
@@ -840,7 +854,7 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer u) {
         return TRUE;
     }
     if (ctrl && k == GDK_KEY_s) { save(); return TRUE; }
-    if (ctrl && (k == GDK_KEY_w || k == GDK_KEY_q)) { gtk_widget_destroy(win); return TRUE; }
+    if (ctrl && (k == GDK_KEY_w || k == GDK_KEY_q)) return hide();
     if (text_view && gtk_widget_has_focus(text_view)) return FALSE; /* typing: the rest is text */
     if (ctrl) {
         if (k == GDK_KEY_z) { if (shift) do_redo(); else do_undo(); }
@@ -888,8 +902,6 @@ static void save_style(void) {
     g_key_file_unref(f); g_free(dir); g_free(path);
 }
 
-static void on_destroy(GtkWidget *w, gpointer u) { (void)w; (void)u; save_style(); win = NULL; g_application_quit(G_APPLICATION(app)); }
-
 static const char CSS[] =
     "window, .bar, .strip, .strip list { background: #1e1e20; color: #ececee; }"
     ".bar { border: none; box-shadow: none; min-height: 48px; padding: 0 8px; }"
@@ -930,7 +942,7 @@ static void build_window(void) {
 
     win = gtk_application_window_new(app);
     gtk_window_set_icon_name(GTK_WINDOW(win), "applets-screenshooter");
-    g_signal_connect(win, "destroy", G_CALLBACK(on_destroy), NULL);
+    g_signal_connect(win, "delete-event", G_CALLBACK(hide), NULL);
     g_signal_connect(win, "key-press-event", G_CALLBACK(on_key), NULL);
 
     /* one bar: undo, tools, save and copy */
@@ -1021,23 +1033,132 @@ static void build_window(void) {
 }
 
 static void show(const char *path) {
-    gboolean first = !win;
-    if (first) build_window();
+    if (!win) build_window();
     else sync_list();
+    gboolean opening = !gtk_widget_get_visible(win);
     GtkListBoxRow *top = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 0);
     if (path) open_doc(path);
     else if (!doc && top) open_doc(row_path(top));
     mark_row();
-    if (first) { /* the image at its real size if the screen has room for it */
+    if (opening) { /* the image at its real size if the screen has room for it */
         GdkRectangle area; int sf = gtk_widget_get_scale_factor(win);
         gdk_monitor_get_workarea(gdk_display_get_monitor(gdk_display_get_default(), 0), &area);
         int w = doc ? doc->cur->crop.w / sf + 2 * PAD + 134 : 0, h = doc ? doc->cur->crop.h / sf + PAD + FOOT + 48 : 0;
-        gtk_window_set_default_size(GTK_WINDOW(win), CLAMP(w, 900, area.width * 0.9), CLAMP(h, 640, area.height * 0.9));
+        gtk_window_resize(GTK_WINDOW(win), CLAMP(w, 900, area.width * 0.9), CLAMP(h, 640, area.height * 0.9));
         gtk_widget_realize(canvas);
         set_tool(tool);
         gtk_widget_grab_focus(canvas);
     }
     gtk_window_present(GTK_WINDOW(win));
+}
+
+/* ---- tray: org.kde.StatusNotifierItem and its com.canonical.dbusmenu, spoken directly over D-Bus ---- */
+
+enum { M_ROOT, M_CAPTURE, M_OPEN, M_LINE, M_QUIT, N_MENU };
+static const char *MENU[N_MENU] = {[M_CAPTURE] = "영역 캡처", [M_OPEN] = "편집 창 열기", [M_QUIT] = "종료"};
+
+static const char TRAY_XML[] =
+    "<node><interface name='org.kde.StatusNotifierItem'>"
+    "<property name='Category' type='s' access='read'/><property name='Id' type='s' access='read'/>"
+    "<property name='Title' type='s' access='read'/><property name='Status' type='s' access='read'/>"
+    "<property name='IconName' type='s' access='read'/><property name='Menu' type='o' access='read'/>"
+    "<property name='ItemIsMenu' type='b' access='read'/>"
+    "<method name='Activate'><arg type='i' direction='in'/><arg type='i' direction='in'/></method>"
+    "<method name='SecondaryActivate'><arg type='i' direction='in'/><arg type='i' direction='in'/></method>"
+    "</interface><interface name='com.canonical.dbusmenu'>"
+    "<property name='Version' type='u' access='read'/><property name='TextDirection' type='s' access='read'/>"
+    "<property name='Status' type='s' access='read'/><property name='IconThemePath' type='as' access='read'/>"
+    "<method name='GetLayout'><arg type='i' direction='in'/><arg type='i' direction='in'/><arg type='as' direction='in'/>"
+    "<arg type='u' direction='out'/><arg type='(ia{sv}av)' direction='out'/></method>"
+    "<method name='GetGroupProperties'><arg type='ai' direction='in'/><arg type='as' direction='in'/><arg type='a(ia{sv})' direction='out'/></method>"
+    "<method name='Event'><arg type='i' direction='in'/><arg type='s' direction='in'/><arg type='v' direction='in'/><arg type='u' direction='in'/></method>"
+    "<method name='AboutToShow'><arg type='i' direction='in'/><arg type='b' direction='out'/></method>"
+    "</interface></node>";
+
+static gboolean start_capture(gpointer u) { /* the capture command beside this program; it starts its resident if needed */
+    (void)u;
+    char *exe = g_file_read_link("/proc/self/exe", NULL), *dir = g_path_get_dirname(exe); GError *err = NULL;
+    char *argv[] = {g_build_filename(dir, "regionshot", NULL), NULL};
+    if (!g_spawn_async(NULL, argv, NULL, 0, NULL, NULL, NULL, &err)) { g_printerr("%s\n", err->message); g_error_free(err); }
+    g_free(argv[0]); g_free(dir); g_free(exe);
+    return G_SOURCE_REMOVE;
+}
+
+static void quit_all(void) { /* the capture process as well */
+    struct sockaddr_un a; int len = sock_addr(&a), s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (!connect(s, (struct sockaddr *)&a, len) && send(s, "q", 1, MSG_NOSIGNAL) < 0) perror("regionshot");
+    close(s);
+    save_style();
+    g_application_quit(G_APPLICATION(app));
+}
+
+static GVariant *menu_props(int id) {
+    GVariantBuilder b;
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    if (id == M_ROOT) g_variant_builder_add(&b, "{sv}", "children-display", g_variant_new_string("submenu"));
+    else if (id == M_LINE) g_variant_builder_add(&b, "{sv}", "type", g_variant_new_string("separator"));
+    else g_variant_builder_add(&b, "{sv}", "label", g_variant_new_string(MENU[id]));
+    return g_variant_builder_end(&b);
+}
+
+static void on_tray_call(GDBusConnection *c, const char *from, const char *path, const char *iface, const char *m, GVariant *args,
+                         GDBusMethodInvocation *inv, gpointer u) {
+    (void)c; (void)from; (void)path; (void)iface; (void)u;
+    GVariant *out = NULL;
+    if (!strcmp(m, "Activate")) show(NULL);
+    else if (!strcmp(m, "SecondaryActivate")) start_capture(NULL);
+    else if (!strcmp(m, "GetLayout")) {
+        GVariantBuilder kids; int parent;
+        g_variant_get_child(args, 0, "i", &parent);
+        g_variant_builder_init(&kids, G_VARIANT_TYPE("av"));
+        for (int k = M_CAPTURE; parent == M_ROOT && k < N_MENU; k++)
+            g_variant_builder_add(&kids, "v", g_variant_new("(i@a{sv}av)", k, menu_props(k), NULL));
+        out = g_variant_new("(u(i@a{sv}av))", 1, parent, menu_props(CLAMP(parent, 0, N_MENU - 1)), &kids);
+    } else if (!strcmp(m, "GetGroupProperties")) {
+        GVariantBuilder all; GVariantIter *ids; int id;
+        g_variant_get(args, "(aias)", &ids, NULL);
+        g_variant_builder_init(&all, G_VARIANT_TYPE("a(ia{sv})"));
+        while (g_variant_iter_next(ids, "i", &id)) if (id >= 0 && id < N_MENU) g_variant_builder_add(&all, "(i@a{sv})", id, menu_props(id));
+        g_variant_iter_free(ids);
+        out = g_variant_new("(a(ia{sv}))", &all);
+    } else if (!strcmp(m, "AboutToShow")) out = g_variant_new("(b)", FALSE);
+    else if (!strcmp(m, "Event")) {
+        int id; const char *kind;
+        g_variant_get_child(args, 0, "i", &id); g_variant_get_child(args, 1, "&s", &kind);
+        if (!strcmp(kind, "clicked")) {
+            if (id == M_CAPTURE) g_timeout_add(300, start_capture, NULL); /* let the menu fade out first */
+            else if (id == M_OPEN) show(NULL);
+            else if (id == M_QUIT) { g_dbus_method_invocation_return_value(inv, NULL); quit_all(); return; }
+        }
+    }
+    g_dbus_method_invocation_return_value(inv, out);
+}
+
+static GVariant *on_tray_get(GDBusConnection *c, const char *from, const char *path, const char *iface, const char *p, GError **err, gpointer u) {
+    (void)c; (void)from; (void)path; (void)err; (void)u;
+    if (!strcmp(p, "Menu")) return g_variant_new_object_path("/StatusNotifierItem/Menu");
+    if (!strcmp(p, "ItemIsMenu")) return g_variant_new_boolean(FALSE);
+    if (!strcmp(p, "Version")) return g_variant_new_uint32(3);
+    if (!strcmp(p, "IconThemePath")) return g_variant_new_strv(NULL, 0);
+    return g_variant_new_string(!strcmp(p, "Category") ? "ApplicationStatus" : !strcmp(p, "IconName") ? "applets-screenshooter-symbolic"
+                                : !strcmp(p, "TextDirection") ? "ltr" : !strcmp(p, "Status") ? (strstr(iface, "dbusmenu") ? "normal" : "Active") : "regionshot");
+}
+
+/* Each time a tray appears: at login it may start after us, and gnome-shell can restart. */
+static void on_tray_host(GDBusConnection *c, const char *name, const char *owner, gpointer u) {
+    (void)owner; (void)u;
+    g_dbus_connection_call(c, name, "/StatusNotifierWatcher", name, "RegisterStatusNotifierItem",
+                           g_variant_new("(s)", "/StatusNotifierItem"), NULL, 0, -1, NULL, NULL, NULL);
+}
+
+static void start_tray(void) {
+    static const GDBusInterfaceVTable table = {.method_call = on_tray_call, .get_property = on_tray_get};
+    GDBusConnection *c = g_application_get_dbus_connection(G_APPLICATION(app));
+    if (!c) { g_printerr("regionshot-edit: no D-Bus session, so no tray icon\n"); return; }
+    GDBusNodeInfo *n = g_dbus_node_info_new_for_xml(TRAY_XML, NULL);
+    g_dbus_connection_register_object(c, "/StatusNotifierItem", n->interfaces[0], &table, NULL, NULL, NULL);
+    g_dbus_connection_register_object(c, "/StatusNotifierItem/Menu", n->interfaces[1], &table, NULL, NULL, NULL);
+    g_bus_watch_name_on_connection(c, "org.kde.StatusNotifierWatcher", 0, on_tray_host, NULL, NULL, NULL);
 }
 
 static void on_open(GApplication *a, GFile **f, int n, const char *hint, gpointer u) {
@@ -1046,9 +1167,11 @@ static void on_open(GApplication *a, GFile **f, int n, const char *hint, gpointe
     show(path);
     g_free(path);
 }
-static void on_activate(GApplication *a, gpointer u) { (void)a; (void)u; show(NULL); }
+static gboolean tray_only; /* started by the capture process at login: no window yet */
+static void on_activate(GApplication *a, gpointer u) { (void)a; (void)u; if (!tray_only) show(NULL); tray_only = FALSE; }
 static void on_startup(GApplication *a, gpointer u) {
-    (void)a; (void)u;
+    (void)u;
+    g_application_hold(a); /* lives on without a window */
     const char *d = g_getenv("REGIONSHOT_DIR");
     shots_dir = d ? g_strdup(d) : g_build_filename(g_get_home_dir(), "Pictures", NULL);
     docs = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, doc_free);
@@ -1058,6 +1181,7 @@ static void on_startup(GApplication *a, gpointer u) {
     GFileMonitor *m = g_file_monitor_directory(f, G_FILE_MONITOR_NONE, NULL, NULL);
     if (m) g_signal_connect(m, "changed", G_CALLBACK(on_folder), NULL);
     g_object_unref(f);
+    start_tray();
 }
 
 int main(int argc, char **argv) {
@@ -1066,5 +1190,10 @@ int main(int argc, char **argv) {
     g_signal_connect(app, "startup", G_CALLBACK(on_startup), NULL);
     g_signal_connect(app, "activate", G_CALLBACK(on_activate), NULL);
     g_signal_connect(app, "open", G_CALLBACK(on_open), NULL);
+    if (argc > 1 && !strcmp(argv[1], "--tray")) {
+        tray_only = TRUE; argc = 1;
+        if (!g_application_register(G_APPLICATION(app), NULL, NULL)) return 1;
+        if (g_application_get_is_remote(G_APPLICATION(app))) return 0; /* already there */
+    }
     return g_application_run(G_APPLICATION(app), argc, argv);
 }

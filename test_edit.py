@@ -40,7 +40,8 @@ def main():
         procs.append(subprocess.Popen([BIN, "--resident", "--no-edit"], env=env, stderr=subprocess.DEVNULL))
         ed = subprocess.Popen([BIN + "-edit", src], env=env, stderr=subprocess.PIPE)
         procs.append(ed)
-        win = wait(lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "20260102"], env=env, capture_output=True).stdout.split(), "window")[0].decode()
+        visible = lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "20260102"], env=env, capture_output=True).stdout.split()
+        win = wait(visible, "window")[0].decode()
         run("xdotool", "windowfocus", win)
         time.sleep(1)
 
@@ -116,10 +117,16 @@ def main():
         assert "20260101" in run("xdotool", "getwindowname", win), "a second start must reuse the window"
         subprocess.run([BIN + "-edit", src], env=env, check=True, timeout=10); time.sleep(0.5)
         assert near(result().getpixel((70, 130)), RED), "marks survive looking at another capture"
-        key("ctrl+w"); assert ed.wait(5) == 0
+        key("ctrl+w")
+        assert not visible() and ed.poll() is None, "closing hides the window"
+        subprocess.run([BIN + "-edit"], env=env, check=True, timeout=10); wait(visible, "window again"); time.sleep(0.4)
+        run("xdotool", "windowfocus", win); time.sleep(0.2)
+        assert near(result().getpixel((70, 130)), RED), "marks survive closing the window"
+        key("ctrl+w")
         data = subprocess.run(["python3", "-c", PASTE], env=env, check=True, capture_output=True, timeout=10).stdout
         assert data[:4] == b"\x89PNG", "the clipboard outlives the window"
-        print("one window, marks kept per capture, clipboard outlives the window")
+        print("one window; marks outlive switching and closing; the clipboard outlives the window")
+        ed.terminate(); ed.wait(5)
         err = ed.stderr.read().decode()
         assert "CRITICAL" not in err and "WARNING" not in err, err
     except BaseException:

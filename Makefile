@@ -13,8 +13,8 @@ regionshot-edit: edit.c shared.h
 
 # A private D-Bus session too: the editor must not reach the one already open on the real screen
 test: all
-	$(MAKE) -j2 --output-sync=target test-capture test-edit
-test-capture test-edit:
+	$(MAKE) -j3 --output-sync=target test-capture test-edit test-tray
+test-capture test-edit test-tray:
 	dbus-run-session --config-file=test-dbus.conf -- python3 $(subst -,_,$(subst capture,regionshot,$@)).py
 
 install: all
@@ -22,4 +22,4 @@ install: all
 	sed 's#@BIN@#$(PREFIX)/bin#' regionshot-edit.desktop.in > regionshot-edit.desktop
 	install -Dm644 -t $(PREFIX)/share/applications regionshot-edit.desktop
 
-.PHONY: all test test-capture test-edit install
+.PHONY: all test test-capture test-edit test-tray install
