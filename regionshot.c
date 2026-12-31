@@ -9,28 +9,20 @@
 #include <GL/glext.h>
 #include <GL/glx.h>
 #include <X11/Xatom.h>
-#include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
-#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
-#include <pthread.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <signal.h>
+#include <spawn.h>
 #include <sys/socket.h>
-#include <sys/un.h>
 #include <time.h>
-#include <unistd.h>
-#include <zlib.h>
+
+#include "shared.h"
 
 typedef struct { int x, y, w, h; } Rect;
-typedef struct { uint8_t *p; size_t n; } Buf;
 typedef struct Transfer { /* one INCR clipboard transfer in progress */
     Window win; Atom prop; Buf data; size_t off; struct Transfer *next;
 } Transfer;
@@ -51,14 +43,12 @@ static Atom A_CLIPBOARD, A_TARGETS, A_TIMESTAMP, A_PNG, A_INCR;
 static Buf clip;
 static Time clip_time;
 static Transfer *transfers;
-static int dpi = 96;
+static int dpi, edit = 1; /* edit: open each capture in the editor */
 
-static void die(const char *m) { fprintf(stderr, "regionshot: %s\n", m); exit(1); }
 static double now_ms(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
-static void *xmalloc(size_t n) { void *p = malloc(n); if (!p) die("out of memory"); return p; }
 
 /* A clipboard client may close its window mid-paste; that must not end the process. */
 static int on_xerror(Display *d, XErrorEvent *e) {
@@ -68,81 +58,7 @@ static int on_xerror(Display *d, XErrorEvent *e) {
     exit(1);
 }
 
-/* ---- PNG: rows Up-filtered, strips deflated in parallel and joined into one zlib stream ---- */
-
-typedef struct { const uint32_t *px; int stride, w, y0, y1, last; uint8_t *out; size_t n, raw; uLong adler; } Strip;
-
-static void *deflate_strip(void *arg) {
-    Strip *s = arg;
-    size_t row = 1 + (size_t)s->w * 3;
-    s->raw = row * (s->y1 - s->y0);
-    uint8_t *raw = xmalloc(s->raw), *o = raw;
-    for (int y = s->y0; y < s->y1; y++) {
-        const uint32_t *c = s->px + (size_t)y * s->stride, *u = y ? c - s->stride : NULL;
-        *o++ = 2; /* filter: Up */
-        for (int x = 0; x < s->w; x++) {
-            uint32_t a = c[x], b = u ? u[x] : 0;
-            *o++ = (a >> 16) - (b >> 16); *o++ = (a >> 8) - (b >> 8); *o++ = a - b;
-        }
-    }
-    s->adler = adler32(adler32(0, NULL, 0), raw, s->raw);
-    z_stream z = {0};
-    if (deflateInit2(&z, 1, Z_DEFLATED, -15, 9, Z_DEFAULT_STRATEGY) != Z_OK) die("deflateInit2");
-    size_t cap = deflateBound(&z, s->raw) + 64;
-    s->out = xmalloc(cap);
-    z.next_in = raw; z.avail_in = s->raw; z.next_out = s->out; z.avail_out = cap;
-    int r = deflate(&z, s->last ? Z_FINISH : Z_FULL_FLUSH);
-    if (r != (s->last ? Z_STREAM_END : Z_OK) || z.avail_in) die("deflate");
-    s->n = z.total_out;
-    deflateEnd(&z); free(raw);
-    return NULL;
-}
-
-static uint8_t *put32(uint8_t *p, uint32_t v) { v = htonl(v); memcpy(p, &v, 4); return p + 4; }
-static uint8_t *chunk(uint8_t *p, const char *type, const uint8_t *d, size_t n) {
-    p = put32(p, n);
-    uint8_t *t = p;
-    memcpy(p, type, 4);
-    if (d) memcpy(p + 4, d, n); /* NULL: the body is already in place */
-    return put32(p + 4 + n, crc32(0, t, n + 4));
-}
-
-static Buf encode_png(const uint32_t *px, int stride, int w, int h) {
-    enum { MAX = 16 };
-    int n = h / 64 < 1 ? 1 : h / 64 > MAX ? MAX : h / 64;
-    Strip s[MAX]; pthread_t th[MAX];
-    for (int i = 0; i < n; i++) {
-        s[i] = (Strip){.px = px, .stride = stride, .w = w, .y0 = (long)h * i / n, .y1 = (long)h * (i + 1) / n,
-                       .last = i == n - 1};
-        if (pthread_create(&th[i], NULL, deflate_strip, &s[i])) die("pthread_create");
-    }
-    size_t z = 2 + 4;
-    for (int i = 0; i < n; i++) { pthread_join(th[i], NULL); z += s[i].n; }
-
-    Buf b = {.p = xmalloc(z + 128)};
-    uint8_t *p = b.p, hdr[13], phys[9];
-    memcpy(p, "\x89PNG\r\n\x1a\n", 8); p += 8;
-    put32(put32(hdr, w), h); memcpy(hdr + 8, "\x08\x02\0\0", 5); /* 8-bit RGB */
-    p = chunk(p, "IHDR", hdr, 13);
-    uint32_t ppm = dpi / 0.0254 + 0.5; /* the screen's real density, so 200 % captures paste at the size seen */
-    put32(put32(phys, ppm), ppm); phys[8] = 1;
-    p = chunk(p, "pHYs", phys, 9);
-    uint8_t *d = p + 8;
-    *d++ = 0x78; *d++ = 0x01;
-    uLong ad = adler32(0, NULL, 0);
-    for (int i = 0; i < n; i++) {
-        memcpy(d, s[i].out, s[i].n); d += s[i].n;
-        ad = adler32_combine(ad, s[i].adler, s[i].raw);
-        free(s[i].out);
-    }
-    put32(d, ad);
-    p = chunk(p, "IDAT", NULL, z);
-    p = chunk(p, "IEND", NULL, 0);
-    b.n = p - b.p;
-    return b;
-}
-
-static void save_png(Buf b, char *path, size_t cap) {
+static int save_png(Buf b, char *path, size_t cap) {
     const char *dir = getenv("REGIONSHOT_DIR");
     char base[3072], stamp[32];
     if (dir) snprintf(base, sizeof base, "%s", dir);
@@ -154,14 +70,32 @@ static void save_png(Buf b, char *path, size_t cap) {
         if (i == 1) snprintf(path, cap, "%s/%s.png", base, stamp);
         else snprintf(path, cap, "%s/%s-%d.png", base, stamp, i);
         fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-        if (fd < 0 && errno != EEXIST) { perror(path); return; } /* the clipboard still has the image */
+        if (fd < 0 && errno != EEXIST) { perror(path); return 0; } /* the clipboard still has the image */
     }
     for (size_t off = 0; off < b.n;) {
         ssize_t k = write(fd, b.p + off, b.n - off);
-        if (k < 0) { perror(path); break; }
+        if (k < 0) { perror(path); close(fd); return 0; }
         off += k;
     }
     close(fd);
+    return 1;
+}
+
+/* The editor is its own program beside this one; a running one takes the file over (GApplication). */
+static void open_editor(char *path, Time when) {
+    char exe[4096], id[64];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 8);
+    if (n < 0) return perror("/proc/self/exe");
+    strcpy(exe + n, "-edit");
+    snprintf(id, sizeof id, "regionshot_TIME%lu", when); /* lets the window manager give it the focus */
+    setenv("DESKTOP_STARTUP_ID", id, 1);
+    sigset_t chld; sigemptyset(&chld); sigaddset(&chld, SIGCHLD);
+    posix_spawnattr_t at; posix_spawnattr_init(&at);
+    posix_spawnattr_setsigdefault(&at, &chld); posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF);
+    char *argv[] = {exe, path, NULL}; pid_t pid;
+    int e = posix_spawn(&pid, exe, NULL, &at, argv, environ);
+    if (e) fprintf(stderr, "regionshot: %s: %s\n", exe, strerror(e));
+    posix_spawnattr_destroy(&at);
 }
 
 /* ---- clipboard ---- */
@@ -382,26 +316,35 @@ static void capture(void) {
     XFlush(dpy);
     if (done == 1) {
         free(clip.p);
-        clip = encode_png(px + (size_t)sel.y * W + sel.x, W, sel.w, sel.h);
+        clip = encode_png(px + (size_t)sel.y * W + sel.x, W, sel.w, sel.h, dpi);
         clip_time = when;
         XSetSelectionOwner(dpy, A_CLIPBOARD, owner, when);
         XFlush(dpy);
         double t2 = now_ms();
         char path[4096];
-        save_png(clip, path, sizeof path);
+        int saved = save_png(clip, path, sizeof path);
         fprintf(stderr, "%s %dx%d %zu bytes; from the key: overlay %.1f ms, screen read %.1f ms; from the release: "
                 "clipboard %.1f ms, file %.1f ms\n", path, sel.w, sel.h, clip.n, t_shown, t_read, t2 - t1, now_ms() - t1);
+        if (saved && edit) open_editor(path, when);
     }
     free(px);
 }
 
 /* ---- resident process and the command that pokes it ---- */
 
-static int sock_addr(struct sockaddr_un *a) {
-    memset(a, 0, sizeof *a);
-    a->sun_family = AF_UNIX; /* abstract name: nothing on disk, gone with the process */
-    int n = snprintf(a->sun_path + 1, sizeof a->sun_path - 1, "regionshot-%d-%s", getuid(), XDisplayName(NULL));
-    return offsetof(struct sockaddr_un, sun_path) + 1 + n;
+/* The editor hands its result over, so the clipboard outlives the editor's window. */
+static void take_png(int c) {
+    Buf b = {0}; size_t cap = 0; ssize_t k;
+    do {
+        if (b.n == cap && !(b.p = realloc(b.p, cap = cap ? cap * 2 : 1 << 20))) die("out of memory");
+        k = read(c, b.p + b.n, cap - b.n);
+        if (k > 0) b.n += k;
+    } while (k > 0);
+    if (k < 0 || b.n < 8 || memcmp(b.p, "\x89PNG", 4)) { free(b.p); return; }
+    free(clip.p);
+    clip = b; clip_time = CurrentTime;
+    XSetSelectionOwner(dpy, A_CLIPBOARD, owner, CurrentTime);
+    XSync(dpy, False);
 }
 
 static int resident(int capture_now) {
@@ -409,12 +352,12 @@ static int resident(int capture_now) {
     if (bind(s, (struct sockaddr *)&a, len) || listen(s, 4)) die("already running");
     if (!(dpy = XOpenDisplay(NULL))) die("no X display");
     XSetErrorHandler(on_xerror);
+    signal(SIGCHLD, SIG_IGN); signal(SIGPIPE, SIG_IGN);
     root = DefaultRootWindow(dpy);
     A_CLIPBOARD = XInternAtom(dpy, "CLIPBOARD", False); A_TARGETS = XInternAtom(dpy, "TARGETS", False);
     A_TIMESTAMP = XInternAtom(dpy, "TIMESTAMP", False); A_PNG = XInternAtom(dpy, "image/png", False);
     A_INCR = XInternAtom(dpy, "INCR", False);
-    const char *v = XGetDefault(dpy, "Xft", "dpi");
-    if (v && atoi(v) > 0) dpi = atoi(v);
+    dpi = screen_dpi(dpy);
     init_gl();
     if (capture_now) capture();
     else { /* the first readback is slower than the rest: spend it now */
@@ -435,6 +378,7 @@ static int resident(int capture_now) {
         if (!getsockopt(c, SOL_SOCKET, SO_PEERCRED, &who, &n) && who.uid == getuid() && read(c, &cmd, 1) == 1) {
             if (cmd == 'q') return 0;
             if (cmd == 'c') capture();
+            if (cmd == 'p') { take_png(c); if (write(c, "k", 1) < 0) perror("editor"); }
         }
         close(c);
     }
@@ -448,12 +392,14 @@ static int poke(char cmd) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[argc - 1], "--no-edit")) { edit = 0; argc--; }
     const char *o = argc > 1 ? argv[1] : "";
     if (!strcmp(o, "--resident")) return resident(0);
     if (!strcmp(o, "--quit")) return !poke('q');
     if (*o) { fprintf(stderr, "usage: regionshot              capture a region (starts the resident process if needed)\n"
                               "       regionshot --resident   wait for captures\n"
-                              "       regionshot --quit       end the resident process\n"); return 2; }
+                              "       regionshot --quit       end the resident process\n"
+                              "       --no-edit at the end of the first two: do not open captures in the editor\n"); return 2; }
     if (poke('c')) return 0;
     if (fork() > 0) return 0;
     setsid();

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=regionshot
+Name[ko]=캡처 편집
+Comment=View and mark up captures
+Exec=@BIN@/regionshot-edit %f
+Icon=applets-screenshooter
+Categories=Graphics;
+MimeType=image/png;

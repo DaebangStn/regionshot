@@ -33,13 +33,14 @@ def main():
         ref = Image.frombytes("RGB", (W, H), os.urandom(W * H * 3))
         ref.save(tmp + "/ref.png", compress_level=1)
         subprocess.run(["xrdb", "-merge"], input=b"Xft.dpi: 192\n", env=env, check=True)
-        app = subprocess.Popen([BIN, "--resident"], env=env, stderr=subprocess.PIPE)
+        app = subprocess.Popen([BIN, "--resident", "--no-edit"], env=env, stderr=subprocess.PIPE)
         time.sleep(1.5)
         run("python3", "-c", PAINT, tmp + "/ref.png")
 
-        def drag(x0, y0, x1, y1):
+        def drag(x0, y0, x1, y1, poke=True):
             old = shots()
-            run(BIN)
+            if poke:
+                run(BIN)
             wait(overlay, "overlay up")
             run("xdotool", "mousemove", str(x0), str(y0), "mousedown", "1", "mousemove", str((x0 + x1) // 2), str(y1),
                 "mousemove", str(x1), str(y1), "mouseup", "1")
@@ -71,11 +72,13 @@ def main():
 
         run(BIN, "--quit")
         assert app.wait(5) == 0
-        subprocess.run([BIN], env=env, check=True, stderr=subprocess.DEVNULL, timeout=5)  # starts its own resident
+        ed_env = dict(env, GTK_IM_MODULE="gtk-im-context-simple", XDG_CONFIG_HOME=tmp, GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="1")
+        subprocess.run([BIN], env=ed_env, check=True, stderr=subprocess.DEVNULL, timeout=5)  # starts its own resident
         wait(overlay, "overlay after a cold start"); time.sleep(0.2)
-        run("xdotool", "key", "Escape"); wait(lambda: not overlay(), "overlay gone")
+        name = os.path.basename(drag(200, 200, 900, 700, poke=False))
+        wait(lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--name", name], env=env, capture_output=True).stdout, "editor window")
         run(BIN, "--quit")
-        print("cold start       : ok")
+        print("cold start       : ok, the capture opens in the editor")
     finally:
         if app and app.poll() is None:
             app.kill()

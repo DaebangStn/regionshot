@@ -1,9 +1,14 @@
 # regionshot
 
 Press the key, the screen freezes, drag a region: the image is on the clipboard and in `~/Pictures/YYYYMMDD-HHMMSS.png`.
-Esc or right click cancels. X11 only. Original pixels, with the screen's DPI (`Xft.dpi`) written into the PNG.
+The capture then opens in the editor. Esc or right click cancels. X11 only. Original pixels, with the screen's DPI (`Xft.dpi`) written into the PNG.
 
-- Run time needs only libX11 and libGL (zlib is linked in). Build: `libx11-dev libgl-dev zlib1g-dev`.
+- Editor (`regionshot-edit [file]`): select V, pen P, marker M, line L, arrow A, rectangle R, ellipse E, text T, mosaic B,
+  crop C; Shift keeps lines at 45° and boxes square; Ctrl+wheel zooms, Ctrl+0 fits. Ctrl+C copies, Ctrl+S writes
+  `<name>-edit.png`; the capture itself is never changed. Past captures are in the strip on the right.
+- `regionshot --resident --no-edit` captures without opening the editor.
+- Run time: the capture program needs only libX11 and libGL, the editor GTK 3 (zlib is linked in).
+  Build: `libx11-dev libgl-dev zlib1g-dev libgtk-3-dev`.
 - `make install` puts it in `~/.local/bin`; bind a key to `regionshot`, autostart `regionshot --resident`.
-- `make test` runs on a private virtual display (Xvfb, xdotool, xrdb, python3 with PIL and python-xlib).
+- `make test` runs on a private virtual display (Xvfb, xdotool, xrdb, python3 with PIL and python-xlib) and a private D-Bus.
 - Why it is fast: see the comment at the top of `regionshot.c`.
