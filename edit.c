@@ -1222,7 +1222,12 @@ static void show(const char *path) {
         set_tool(tool);
         gtk_widget_grab_focus(canvas);
     }
-    gtk_window_present(GTK_WINDOW(win));
+    /* It is always the user who asks for the window. Say so with the present time: a window shown again still carries the
+     * time it was last used, and the window manager would put it behind the one in use since. */
+    gtk_widget_realize(win);
+    GdkWindow *w = gtk_widget_get_window(win); guint32 now = gdk_x11_get_server_time(w);
+    gdk_x11_window_set_user_time(w, now);
+    gtk_window_present_with_time(GTK_WINDOW(win), now);
 }
 
 /* ---- tray: org.kde.StatusNotifierItem and its com.canonical.dbusmenu, spoken directly over D-Bus ---- */

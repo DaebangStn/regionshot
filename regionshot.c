@@ -88,14 +88,12 @@ static int save_png(Buf b, char *path, size_t cap) {
 
 /* The editor is its own program beside this one; a running one takes the file over (GApplication).
  * "--tray" for a path starts it with only its tray icon. */
-static void open_editor(char *path, Time when) {
-    char exe[4096], id[64];
+static void open_editor(char *path) {
+    char exe[4096];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 20);
     if (n < 0) return perror("/proc/self/exe");
     exe[n] = 0; /* only its folder: once a new version is installed over a running one, the name ends in " (deleted)" */
     strcpy(strrchr(exe, '/'), "/regionshot-edit");
-    snprintf(id, sizeof id, "regionshot_TIME%lu", when); /* lets the window manager give it the focus */
-    if (when != CurrentTime) setenv("DESKTOP_STARTUP_ID", id, 1);
     sigset_t chld; sigemptyset(&chld); sigaddset(&chld, SIGCHLD);
     posix_spawnattr_t at; posix_spawnattr_init(&at);
     posix_spawnattr_setsigdefault(&at, &chld); posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF);
@@ -702,7 +700,7 @@ static void capture(int mode) {
         int saved = save_png(clip, path, sizeof path);
         fprintf(stderr, "%s %dx%d %zu bytes; from the key: overlay %.1f ms, screen read %.1f ms; from the release: "
                 "clipboard %.1f ms, file %.1f ms\n", path, sel.w, sel.h, clip.n, t_shown, t_read, t2 - t1, now_ms() - t1);
-        if (saved && edit) open_editor(path, when);
+        if (saved && edit) open_editor(path);
     }
     free(px);
 }
@@ -736,7 +734,7 @@ static int resident(int mode) { /* mode: capture at once; 0: wait */
     A_INCR = XInternAtom(dpy, "INCR", False);
     dpi = screen_dpi(dpy);
     init_gl();
-    if (edit) open_editor("--tray", CurrentTime);
+    if (edit) open_editor("--tray");
     if (mode) capture(mode);
     else { /* the first readback is slower than the rest: spend it now */
         int scr = DefaultScreen(dpy), W = DisplayWidth(dpy, scr), H = DisplayHeight(dpy, scr);
