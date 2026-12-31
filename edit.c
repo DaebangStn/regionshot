@@ -21,6 +21,7 @@ typedef struct {
     Tool type;
     GdkRGBA color;
     double size; /* line width, letter height or mosaic cell size, in image pixels */
+    gboolean fill; /* RECT, ELLIPSE */
     GArray *p; /* PEN, MARKER: the path; TEXT: one point; the others: two corners / ends */
     char *text;
 } Item;
@@ -45,7 +46,7 @@ enum { N_SWATCHES = G_N_ELEMENTS(SWATCHES), PAD = 24, FOOT = 72 }; /* room aroun
 
 static GtkApplication *app;
 static GtkWidget *win, *canvas, *scroller, *list, *undo_btn, *redo_btn;
-static GtkWidget *options, *swatches, *swatch[N_SWATCHES], *size_scale, *toast_box, *toast_label, *tool_btn[N_TOOLS];
+static GtkWidget *options, *swatches, *swatch[N_SWATCHES], *size_scale, *fill_btn, *toast_box, *toast_label, *tool_btn[N_TOOLS];
 static GHashTable *docs; /* path -> Doc with marks on it: marks survive looking at another capture and closing the window */
 static GThreadPool *thumbs;
 static char *shots_dir;
@@ -53,7 +54,7 @@ static char *shots_dir;
 static Doc *doc;
 static Tool tool = RECT;
 static struct { GdkRGBA color; double size; } style[N_TOOLS];
-static gboolean props_busy;
+static gboolean fill, props_busy;
 static int sel = -1;
 
 static double zoom = 1, ox, oy; /* zoom: screen pixels per image pixel; ox, oy: where the image starts on the canvas */
@@ -78,7 +79,7 @@ static char *preedit;
 static P *pt(const Item *i, int k) { return &g_array_index(i->p, P, k); }
 static Item *item_new(Tool t, P a) {
     Item *i = g_new0(Item, 1);
-    *i = (Item){.type = t, .color = style[t].color, .size = style[t].size, .p = g_array_new(0, 0, sizeof(P))};
+    *i = (Item){.type = t, .color = style[t].color, .size = style[t].size, .fill = fill, .p = g_array_new(0, 0, sizeof(P))};
     g_array_append_val(i->p, a);
     return i;
 }
@@ -128,6 +129,10 @@ static PangoLayout *text_layout(cairo_t *cr, const char *text, double px) {
     pango_font_description_free(f);
     return l;
 }
+
+/* From an item's point down to its layout's top. The first baseline sits at a fixed distance under the point, whatever
+ * fonts the line needs: a Hangul letter would otherwise push the Latin ones before it down. */
+static double text_top(PangoLayout *l, double px) { return 1.069 * px - pango_layout_get_baseline(l) / (double)PANGO_SCALE; }
 
 static void draw_mosaic(cairo_t *cr, cairo_surface_t *img, Box b, int cell) {
     int W = cairo_image_surface_get_width(img), H = cairo_image_surface_get_height(img);
@@ -187,6 +192,7 @@ static void draw_item(cairo_t *cr, const Item *i, cairo_surface_t *img) {
     case RECT:
         cairo_set_line_join(cr, CAIRO_LINE_JOIN_MITER);
         cairo_rectangle(cr, r.x, r.y, r.w, r.h);
+        if (i->fill) cairo_fill_preserve(cr); /* the outline too: filling does not change the outer size */
         cairo_stroke(cr);
         break;
     case ELLIPSE:
@@ -195,11 +201,12 @@ static void draw_item(cairo_t *cr, const Item *i, cairo_surface_t *img) {
         cairo_translate(cr, r.x + r.w / 2, r.y + r.h / 2); cairo_scale(cr, r.w / 2, r.h / 2);
         cairo_arc(cr, 0, 0, 1, 0, 2 * G_PI);
         cairo_restore(cr);
+        if (i->fill) cairo_fill_preserve(cr);
         cairo_stroke(cr);
         break;
     case TEXT: {
         PangoLayout *l = text_layout(cr, i->text, i->size);
-        cairo_move_to(cr, a.x, a.y); pango_cairo_show_layout(cr, l);
+        cairo_move_to(cr, a.x, a.y + text_top(l, i->size)); pango_cairo_show_layout(cr, l);
         g_object_unref(l);
         break;
     }
@@ -219,6 +226,7 @@ static Box item_box(const Item *i) {
     cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_A8, 1, 1);
     cairo_t *cr = cairo_create(s); PangoLayout *l = text_layout(cr, i->text, i->size); int w, h;
     pango_layout_get_pixel_size(l, &w, &h);
+    a.y += text_top(l, i->size);
     g_object_unref(l); cairo_destroy(cr); cairo_surface_destroy(s);
     return (Box){a.x, a.y, w, h};
 }
@@ -328,11 +336,13 @@ static cairo_surface_t *scaled_image(void) {
 
 static int handles(const Item *i, P out[4]) {
     if (i->type == LINE || i->type == ARROW) { out[0] = *pt(i, 0); out[1] = *pt(i, 1); return 2; }
+    if (i->type == TEXT) { Box b = item_box(i); out[0] = (P){b.x + b.w, b.y + b.h}; return 1; } /* scales it from its top left */
     if (i->type != RECT && i->type != ELLIPSE && i->type != PIXELATE) return 0;
     for (int k = 0; k < 4; k++) out[k] = (P){pt(i, k & 1)->x, pt(i, k >> 1)->y};
     return 4;
 }
 
+static void draw_typing(cairo_t *cr);
 static gboolean on_draw(GtkWidget *w, cairo_t *win_cr, gpointer u) {
     (void)u;
     GdkWindow *bin = gtk_layout_get_bin_window(GTK_LAYOUT(w)); GdkRectangle clip;
@@ -366,6 +376,7 @@ static gboolean on_draw(GtkWidget *w, cairo_t *win_cr, gpointer u) {
     }
     for (guint i = 0; i < doc->cur->items->len; i++)
         if (!(text_view && text_index == (int)i)) draw_item(cr, item_at(i), doc->img);
+    if (text_view) draw_typing(cr);
     if (draft && drag == DRAWING) draw_item(cr, draft, doc->img);
     if (drag == CROPPING) {
         Box r = span(press, last);
@@ -374,9 +385,9 @@ static gboolean on_draw(GtkWidget *w, cairo_t *win_cr, gpointer u) {
     }
     cairo_restore(cr);
 
-    if (sel >= 0) {
+    if (sel >= 0 && !text_view) {
         Item *i = item_at(sel); Box b = item_box(i); P a = to_canvas((P){b.x, b.y}), hs[4]; int n = handles(i, hs);
-        double pad = n || i->type == TEXT ? 0 : i->size / 2 * k;
+        double pad = n ? 0 : i->size / 2 * k;
         cairo_set_line_width(cr, 1);
         for (int pass = 0; pass < 2; pass++) { /* white under blue: visible on any image */
             double dash = 4;
@@ -402,27 +413,59 @@ static gboolean on_draw(GtkWidget *w, cairo_t *win_cr, gpointer u) {
 
 /* ---- typing text on the image ---- */
 
-static void place_text(void) {
-    static GArray *text_point; /* item_box wants a point; only the size is used here */
-    if (!text_view) return;
-    if (!text_point) text_point = g_array_set_size(g_array_new(0, TRUE, sizeof(P)), 1);
-    P q = to_canvas(text_at); char size[G_ASCII_DTOSTR_BUF_SIZE];
-    const Item *i = text_index >= 0 ? item_at(text_index) : NULL;
-    char *color = gdk_rgba_to_string(i ? &i->color : &style[TEXT].color);
-    char *css = g_strdup_printf("textview, textview text { background: transparent; color: %s; caret-color: %s; font-family: Sans; "
-                                "font-weight: bold; font-size: %spx; }", color, color,
-                                g_ascii_formatd(size, sizeof size, "%.2f", (i ? i->size : style[TEXT].size) * unit()));
-    gtk_css_provider_load_from_data(text_css, css, -1, NULL);
-    gtk_layout_move(GTK_LAYOUT(canvas), text_view, q.x, q.y);
-    /* A text view does not grow with its text by itself; the 4 letters of room keep it from scrolling before it has. */
-    GtkTextIter b, e; GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(text_view));
+/* The text view only takes the keys (it knows input methods, selection, clipboard) and is itself invisible: what is
+ * typed is drawn by the same code as finished text, so nothing moves when typing ends. */
+
+static double typing_size(void) { return text_index >= 0 ? item_at(text_index)->size : style[TEXT].size; }
+
+static char *typed(int *caret, int *from, int *to) { /* with the syllable being composed; byte offsets */
+    GtkTextIter b, e, c, s; GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(text_view));
     gtk_text_buffer_get_bounds(buf, &b, &e);
-    char *typed = gtk_text_buffer_get_text(buf, &b, &e, FALSE), *all = g_strconcat(typed, preedit, NULL);
-    double px = i ? i->size : style[TEXT].size;
-    Box t = item_box(&(Item){.type = TEXT, .size = px, .p = i ? i->p : text_point, .text = all});
-    gtk_widget_set_size_request(text_view, (t.w + 4 * px) * unit(), t.h * unit());
-    g_free(all); g_free(typed);
-    g_free(css); g_free(color);
+    gtk_text_buffer_get_iter_at_mark(buf, &c, gtk_text_buffer_get_insert(buf));
+    gtk_text_buffer_get_iter_at_mark(buf, &s, gtk_text_buffer_get_selection_bound(buf));
+    char *before = gtk_text_buffer_get_text(buf, &b, &c, FALSE), *after = gtk_text_buffer_get_text(buf, &c, &e, FALSE);
+    char *to_sel = gtk_text_buffer_get_text(buf, &b, &s, FALSE), *all = g_strconcat(before, preedit ? preedit : "", after, NULL);
+    int pre = preedit ? strlen(preedit) : 0, at = strlen(before), other = strlen(to_sel);
+    *caret = at + pre;
+    *from = pre ? at : MIN(at, other); *to = pre ? at + pre : MAX(at, other); /* composing, else selected */
+    g_free(before); g_free(after); g_free(to_sel);
+    return all;
+}
+
+static void draw_typing(cairo_t *cr) {
+    int caret, from, to; char *all = typed(&caret, &from, &to); double px = typing_size();
+    PangoLayout *l = text_layout(cr, all, px); PangoRectangle r;
+    double y = text_at.y + text_top(l, px);
+    if (to > from) {
+        PangoAttrList *as = pango_attr_list_new();
+        PangoAttribute *bg = pango_attr_background_new(0x0a0a, 0x8484, 0xffff), *al = pango_attr_background_alpha_new(0x5000);
+        bg->start_index = al->start_index = from; bg->end_index = al->end_index = to;
+        pango_attr_list_insert(as, bg); pango_attr_list_insert(as, al);
+        pango_layout_set_attributes(l, as); pango_attr_list_unref(as);
+    }
+    gdk_cairo_set_source_rgba(cr, text_index >= 0 ? &item_at(text_index)->color : &style[TEXT].color);
+    cairo_move_to(cr, text_at.x, y); pango_cairo_show_layout(cr, l);
+    pango_layout_index_to_pos(l, caret, &r);
+    cairo_set_source_rgb(cr, 0x0a / 255.0, 0x84 / 255.0, 1);
+    cairo_rectangle(cr, text_at.x + r.x / (double)PANGO_SCALE, y + r.y / (double)PANGO_SCALE, 1.5 / unit(), r.height / (double)PANGO_SCALE);
+    cairo_fill(cr);
+    g_object_unref(l); g_free(all);
+}
+
+static void place_text(void) {
+    if (!text_view) return;
+    P q = to_canvas(text_at); char size[G_ASCII_DTOSTR_BUF_SIZE]; double px = typing_size();
+    char *css = g_strdup_printf("textview, textview text, textview text selection { background: transparent; color: transparent; caret-color: transparent; "
+                                "font-family: Sans; font-weight: bold; font-size: %spx; }", g_ascii_formatd(size, sizeof size, "%.2f", px * unit()));
+    gtk_css_provider_load_from_data(text_css, css, -1, NULL);
+    gtk_layout_move(GTK_LAYOUT(canvas), text_view, round(q.x), round(q.y));
+    /* A text view does not grow with its text by itself; the 4 letters of room keep it from scrolling before it has. */
+    int c, f, t; char *all = typed(&c, &f, &t); GArray *p = g_array_new(0, 0, sizeof(P));
+    g_array_append_val(p, text_at);
+    Box b = item_box(&(Item){.type = TEXT, .size = px, .p = p, .text = all});
+    gtk_widget_set_size_request(text_view, (b.w + 4 * px) * unit(), b.h * unit());
+    g_array_unref(p); g_free(all); g_free(css);
+    gtk_widget_queue_draw(canvas);
 }
 static void unscroll(GtkWidget *v) {
     gtk_adjustment_set_value(gtk_scrollable_get_hadjustment(GTK_SCROLLABLE(v)), 0);
@@ -431,7 +474,7 @@ static void unscroll(GtkWidget *v) {
 static void on_preedit(GtkTextView *v, const char *s, gpointer u) { (void)v; (void)u; g_free(preedit); preedit = g_strdup(s); place_text(); }
 
 static void begin_text(P at, int index) {
-    text_index = index; text_at = at;
+    text_index = sel = index; text_at = at;
     text_css = gtk_css_provider_new();
     GtkWidget *v = gtk_text_view_new();
     gtk_style_context_add_provider(gtk_widget_get_style_context(v), GTK_STYLE_PROVIDER(text_css), GTK_STYLE_PROVIDER_PRIORITY_USER);
@@ -440,10 +483,11 @@ static void begin_text(P at, int index) {
     gtk_layout_put(GTK_LAYOUT(canvas), v, 0, 0);
     if (index >= 0) gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(v)), item_at(index)->text, -1);
     g_signal_connect(gtk_text_view_get_buffer(GTK_TEXT_VIEW(v)), "changed", G_CALLBACK(place_text), NULL);
+    g_signal_connect(gtk_text_view_get_buffer(GTK_TEXT_VIEW(v)), "mark-set", G_CALLBACK(place_text), NULL); /* the caret */
     text_view = v;
     place_text();
     gtk_widget_show(v); gtk_widget_grab_focus(v);
-    gtk_widget_queue_draw(canvas);
+    refresh();
 }
 
 static void end_text(void) {
@@ -463,6 +507,7 @@ static void end_text(void) {
         remember(NULL);
         Item *i = item_new(TEXT, text_at); i->text = g_strdup(text);
         g_ptr_array_add(doc->cur->items, i);
+        sel = doc->cur->items->len - 1;
     }
     g_free(text);
     gtk_widget_grab_focus(canvas);
@@ -481,6 +526,39 @@ static P constrain(P a, P b, Tool t) { /* Shift: lines at 45° steps, boxes squa
     return (P){a.x + copysign(m, dx), a.y + copysign(m, dy)};
 }
 
+/* What a press at (x, y) of the canvas takes hold of. The select tool takes any item, also by the inside of an outline;
+ * a drawing tool takes the selected one (the one just drawn) by its ink, so that it can still draw over the others. */
+static enum { NOTHING, HANDLE, BODY } probe(double x, double y, int *item) {
+    P hs[4], q = to_image(x, y);
+    if (tool == CROP) return NOTHING;
+    int n = sel >= 0 ? handles(item_at(sel), hs) : 0;
+    for (int k = 0; k < n; k++) {
+        P c = to_canvas(hs[k]);
+        if (hypot(c.x - x, c.y - y) <= 9) { handle = k; *item = sel; return HANDLE; }
+    }
+    *item = item_under(q);
+    if (tool == SELECT)
+        for (int k = doc->cur->items->len - 1; *item < 0 && k >= 0; k--) {
+            Box b = item_box(item_at(k));
+            if (q.x >= b.x && q.y >= b.y && q.x <= b.x + b.w && q.y <= b.y + b.h) *item = k;
+        }
+    if (*item < 0) return NOTHING;
+    return tool == SELECT || *item == sel || (tool == TEXT && item_at(*item)->type == TEXT) ? BODY : NOTHING;
+}
+
+static void set_cursor(const char *name) {
+    static const char *now; GdkWindow *bin = gtk_layout_get_bin_window(GTK_LAYOUT(canvas));
+    if (!bin || now == name) return;
+    now = name;
+    GdkCursor *c = gdk_cursor_new_from_name(gdk_display_get_default(), name);
+    gdk_window_set_cursor(bin, c);
+    g_clear_object(&c);
+}
+static const char *tool_cursor(void) { return tool == SELECT ? "default" : tool == TEXT ? "text" : "crosshair"; }
+
+static int clicked; /* the item under a drawing tool's press: selected if the press turns out to be a click */
+static double grab_size;
+
 static gboolean on_press(GtkWidget *w, GdkEventButton *e, gpointer u) {
     (void)u;
     if (!doc || e->window != gtk_layout_get_bin_window(GTK_LAYOUT(w))) return FALSE;
@@ -491,36 +569,40 @@ static gboolean on_press(GtkWidget *w, GdkEventButton *e, gpointer u) {
     end_text();
     gtk_widget_grab_focus(w);
     P q = press = last = to_image(e->x, e->y);
-    if (tool == SELECT) {
-        if (e->type == GDK_2BUTTON_PRESS) {
-            if (sel >= 0 && item_at(sel)->type == TEXT) { drag = IDLE; begin_text(*pt(item_at(sel), 0), sel); }
-            return TRUE;
-        }
-        if (e->type != GDK_BUTTON_PRESS) return TRUE;
-        drag_changed = FALSE;
-        P hs[4]; int n = sel >= 0 ? handles(item_at(sel), hs) : 0;
-        for (int k = 0; k < n; k++) {
-            P c = to_canvas(hs[k]);
-            if (hypot(c.x - e->x, c.y - e->y) <= 9) { drag = RESIZING; handle = k; return TRUE; }
-        }
-        sel = item_under(q);
-        if (sel >= 0) drag = MOVING;
+    if (e->type == GDK_2BUTTON_PRESS && tool == SELECT && sel >= 0 && item_at(sel)->type == TEXT) {
+        drag = IDLE; begin_text(*pt(item_at(sel), 0), sel);
+        return TRUE;
+    }
+    if (e->type != GDK_BUTTON_PRESS) return TRUE;
+    int got = probe(e->x, e->y, &clicked);
+    drag_changed = FALSE;
+    if (got != NOTHING) {
+        sel = clicked; grab_size = item_at(sel)->size;
+        drag = got == HANDLE ? RESIZING : MOVING;
         refresh();
-    } else if (e->type != GDK_BUTTON_PRESS) return TRUE;
-    else if (tool == TEXT) { if (!typing) begin_text(q, -1); }
+        return TRUE;
+    }
+    sel = -1;
+    if (tool == TEXT) { if (!typing) { begin_text(q, -1); return TRUE; } }
     else if (tool == CROP) drag = CROPPING;
-    else {
+    else if (tool != SELECT) {
         draft = item_new(tool, q);
         g_array_append_val(draft->p, q);
         drag = DRAWING;
-        gtk_widget_queue_draw(w);
     }
+    refresh();
     return TRUE;
 }
 
 static gboolean on_motion(GtkWidget *w, GdkEventMotion *e, gpointer u) {
     (void)u;
-    if (!doc || drag == IDLE) return FALSE;
+    if (!doc) return FALSE;
+    if (drag == IDLE) { /* show beforehand what a press would do */
+        int k, got = e->window == gtk_layout_get_bin_window(GTK_LAYOUT(w)) && !text_view ? probe(e->x, e->y, &k) : NOTHING;
+        set_cursor(got == NOTHING ? tool_cursor() : got == BODY ? "move" : item_at(k)->type == LINE || item_at(k)->type == ARROW ? "crosshair"
+                   : handle == 0 || handle == 3 ? "nwse-resize" : "nesw-resize");
+        return FALSE;
+    }
     if (drag == PANNING) {
         GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(scroller)), *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroller));
         gtk_adjustment_set_value(h, gtk_adjustment_get_value(h) + press.x - e->x_root);
@@ -538,7 +620,11 @@ static gboolean on_motion(GtkWidget *w, GdkEventMotion *e, gpointer u) {
         if (!drag_changed) { remember(NULL); drag_changed = TRUE; }
         Item *i = item_at(sel);
         if (drag == MOVING) for (guint k = 0; k < i->p->len; k++) { pt(i, k)->x += q.x - last.x; pt(i, k)->y += q.y - last.y; }
-        else if (i->type == LINE || i->type == ARROW) *pt(i, handle) = shift ? constrain(*pt(i, !handle), q, i->type) : q;
+        else if (i->type == TEXT) { /* the top left stays */
+            P a = *pt(i, 0);
+            i->size = CLAMP(round(grab_size * hypot(MAX(0, q.x - a.x), MAX(0, q.y - a.y)) / hypot(press.x - a.x, press.y - a.y)), TOOLS[TEXT].min, TOOLS[TEXT].max);
+            style[TEXT].size = i->size;
+        } else if (i->type == LINE || i->type == ARROW) *pt(i, handle) = shift ? constrain(*pt(i, !handle), q, i->type) : q;
         else {
             if (shift) q = constrain((P){pt(i, !(handle & 1))->x, pt(i, !(handle >> 1))->y}, q, i->type);
             pt(i, handle & 1)->x = q.x; pt(i, handle >> 1)->y = q.y;
@@ -555,9 +641,15 @@ static gboolean on_release(GtkWidget *w, GdkEventButton *e, gpointer u) {
     int was = drag; drag = IDLE;
     if (was == DRAWING) {
         Box b = item_box(draft);
-        if (b.w * unit() + b.h * unit() > 3) { remember(NULL); g_ptr_array_add(doc->cur->items, draft); }
-        else item_free(draft); /* a click, not a stroke */
+        if (b.w * unit() + b.h * unit() > 3) {
+            remember(NULL);
+            g_ptr_array_add(doc->cur->items, draft);
+            if (tool != PEN && tool != MARKER) sel = doc->cur->items->len - 1; /* ready to be moved; strokes follow one another */
+        } else { item_free(draft); sel = clicked; } /* a click, not a stroke */
         draft = NULL;
+    } else if (was == MOVING && !drag_changed && tool == TEXT) { /* a click on a text with the text tool */
+        begin_text(*pt(item_at(sel), 0), sel);
+        return TRUE;
     } else if (was == CROPPING) {
         Box c = doc->cur->crop, r = span(press, to_image(e->x, e->y));
         double x0 = MAX(c.x, round(r.x)), y0 = MAX(c.y, round(r.y)), x1 = MIN(c.x + c.w, round(r.x + r.w)), y1 = MIN(c.y + c.h, round(r.y + r.h));
@@ -594,6 +686,8 @@ static void show_props(void) {
             else gtk_style_context_remove_class(s, "on");
         }
         gtk_widget_set_visible(swatches, t != PIXELATE);
+        gtk_widget_set_visible(fill_btn, t == RECT || t == ELLIPSE);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(fill_btn), i ? i->fill : fill);
     }
     gtk_widget_set_visible(options, t != SELECT && t != CROP);
     props_busy = FALSE;
@@ -616,15 +710,18 @@ static void on_size(GtkRange *s, gpointer u) {
     refresh();
 }
 
+static void on_fill(GtkToggleButton *b, gpointer u) {
+    (void)u;
+    if (props_busy) return;
+    fill = gtk_toggle_button_get_active(b);
+    if (sel >= 0) { remember(NULL); item_at(sel)->fill = fill; }
+    refresh();
+}
+
 static void set_tool(Tool t) {
     end_text();
     tool = t; sel = -1;
-    GdkWindow *bin = gtk_layout_get_bin_window(GTK_LAYOUT(canvas));
-    if (bin) {
-        GdkCursor *c = gdk_cursor_new_from_name(gdk_display_get_default(), t == SELECT ? "default" : t == TEXT ? "text" : "crosshair");
-        gdk_window_set_cursor(bin, c);
-        g_clear_object(&c);
-    }
+    set_cursor(tool_cursor());
     if (!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tool_btn[t]))) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tool_btn[t]), TRUE);
     refresh();
 }
@@ -660,6 +757,16 @@ static gboolean draw_tool_icon(GtkWidget *w, cairo_t *cr, gpointer u) { /* one t
     default: break;
     }
     cairo_stroke(cr);
+    return TRUE;
+}
+
+static gboolean draw_fill_icon(GtkWidget *w, cairo_t *cr, gpointer u) {
+    GdkRGBA c; (void)u;
+    gtk_style_context_get_color(gtk_widget_get_style_context(w), gtk_widget_get_state_flags(w), &c);
+    gdk_cairo_set_source_rgba(cr, &c);
+    cairo_set_line_width(cr, 1.5); cairo_rectangle(cr, 3.5, 3.5, 13, 13); cairo_stroke(cr);
+    if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(fill_btn))) cairo_rectangle(cr, 6, 6, 8, 8);
+    cairo_fill(cr);
     return TRUE;
 }
 
@@ -821,6 +928,7 @@ static void on_row(GtkListBox *b, GtkListBoxRow *r, gpointer u) { (void)b; (void
 
 static void on_folder(GFileMonitor *m, GFile *f, GFile *o, GFileMonitorEvent e, gpointer u) {
     (void)m; (void)o; (void)u;
+    if (!win) return; /* still only in the tray: the list is filled when the window is first opened */
     char *path = g_file_get_path(f), *name = g_path_get_basename(path); GtkListBoxRow *r;
     if (is_capture(name)) {
         if (e == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT) /* finished writing: a new row, or a new picture for its row */
@@ -872,6 +980,7 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer u) {
         refresh();
         return TRUE;
     }
+    if (k == GDK_KEY_f && gtk_widget_get_visible(fill_btn)) { gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(fill_btn), !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(fill_btn))); return TRUE; }
     for (int t = 0; t < N_TOOLS; t++) if (TOOLS[t].key == k) { set_tool(t); return TRUE; }
     return FALSE;
 }
@@ -887,6 +996,7 @@ static void load_style(void) {
         style[t].size = s > 0 ? CLAMP(s, TOOLS[t].min, TOOLS[t].max) : TOOLS[t].size;
         g_free(c);
     }
+    fill = g_key_file_get_boolean(f, "all", "fill", NULL);
     g_key_file_unref(f); g_free(path);
 }
 static void save_style(void) {
@@ -897,6 +1007,7 @@ static void save_style(void) {
         g_key_file_set_string(f, key, "color", c); g_key_file_set_double(f, key, "size", style[t].size);
         g_free(c);
     }
+    g_key_file_set_boolean(f, "all", "fill", fill);
     g_mkdir_with_parents(dir, 0755);
     g_key_file_save_to_file(f, path, NULL);
     g_key_file_unref(f); g_free(dir); g_free(path);
@@ -918,6 +1029,8 @@ static const char CSS[] =
     ".pill { background: rgba(44, 44, 47, 0.96); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 22px; padding: 8px 16px; color: #ececee; }"
     ".swatch { min-width: 18px; min-height: 18px; padding: 0; margin: 3px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.25); box-shadow: none; background-image: none; }"
     ".swatch.on { box-shadow: 0 0 0 2px #2c2c2f, 0 0 0 4px #ffffff; }"
+    ".pill button.flat { background: none; border: none; box-shadow: none; border-radius: 8px; min-width: 20px; min-height: 20px; padding: 4px; color: #a8a8ad; }"
+    ".pill button.flat:hover { background: #3a3a3e; } .pill button.flat:checked { background: #48484c; color: #ffffff; }"
     ".pill scale { padding: 0 4px; } .pill scale trough { min-height: 4px; border: none; border-radius: 2px; background: #55555a; }"
     ".pill scale highlight { background: #ececee; border: none; border-radius: 2px; }"
     ".pill scale slider { min-width: 14px; min-height: 14px; margin: -6px; border: none; border-radius: 8px; background: #ffffff; box-shadow: none; }";
@@ -1003,7 +1116,16 @@ static void build_window(void) {
     gtk_widget_set_size_request(size_scale, 120, -1); gtk_widget_set_can_focus(size_scale, FALSE);
     gtk_widget_set_tooltip_text(size_scale, "크기");
     g_signal_connect(size_scale, "value-changed", G_CALLBACK(on_size), NULL);
+    fill_btn = gtk_toggle_button_new();
+    GtkWidget *fill_icon = gtk_drawing_area_new();
+    gtk_widget_set_size_request(fill_icon, 20, 20);
+    g_signal_connect(fill_icon, "draw", G_CALLBACK(draw_fill_icon), NULL);
+    gtk_container_add(GTK_CONTAINER(fill_btn), fill_icon);
+    gtk_widget_set_tooltip_text(fill_btn, "채우기  F"); gtk_widget_set_can_focus(fill_btn, FALSE); gtk_widget_set_valign(fill_btn, GTK_ALIGN_CENTER);
+    add_class(fill_btn, "flat");
+    g_signal_connect(fill_btn, "toggled", G_CALLBACK(on_fill), NULL);
     gtk_container_add(GTK_CONTAINER(options), swatches);
+    gtk_container_add(GTK_CONTAINER(options), fill_btn);
     gtk_container_add(GTK_CONTAINER(options), size_scale);
 
     toast_box = gtk_revealer_new(); toast_label = gtk_label_new("");
@@ -1054,8 +1176,9 @@ static void show(const char *path) {
 
 /* ---- tray: org.kde.StatusNotifierItem and its com.canonical.dbusmenu, spoken directly over D-Bus ---- */
 
-enum { M_ROOT, M_CAPTURE, M_OPEN, M_LINE, M_QUIT, N_MENU };
-static const char *MENU[N_MENU] = {[M_CAPTURE] = "영역 캡처", [M_OPEN] = "편집 창 열기", [M_QUIT] = "종료"};
+enum { M_ROOT, M_AREA, M_WINDOW, M_SCREEN, M_ALL, M_LINE, M_OPEN, M_QUIT, N_MENU };
+static const char *CAPTURE[] = {[M_AREA] = "area", [M_WINDOW] = "window", [M_SCREEN] = "screen", [M_ALL] = "all"};
+static const char *MENU[N_MENU] = {[M_AREA] = "영역 캡처", [M_WINDOW] = "창 캡처", [M_SCREEN] = "화면 하나 캡처", [M_ALL] = "전체 화면 캡처", [M_OPEN] = "편집 창 열기", [M_QUIT] = "종료"};
 
 static const char TRAY_XML[] =
     "<node><interface name='org.kde.StatusNotifierItem'>"
@@ -1075,10 +1198,9 @@ static const char TRAY_XML[] =
     "<method name='AboutToShow'><arg type='i' direction='in'/><arg type='b' direction='out'/></method>"
     "</interface></node>";
 
-static gboolean start_capture(gpointer u) { /* the capture command beside this program; it starts its resident if needed */
-    (void)u;
+static gboolean start_capture(gpointer what) { /* the capture command beside this program; it starts its resident if needed */
     char *exe = g_file_read_link("/proc/self/exe", NULL), *dir = g_path_get_dirname(exe); GError *err = NULL;
-    char *argv[] = {g_build_filename(dir, "regionshot", NULL), NULL};
+    char *argv[] = {g_build_filename(dir, "regionshot", NULL), what, NULL};
     if (!g_spawn_async(NULL, argv, NULL, 0, NULL, NULL, NULL, &err)) { g_printerr("%s\n", err->message); g_error_free(err); }
     g_free(argv[0]); g_free(dir); g_free(exe);
     return G_SOURCE_REMOVE;
@@ -1106,12 +1228,12 @@ static void on_tray_call(GDBusConnection *c, const char *from, const char *path,
     (void)c; (void)from; (void)path; (void)iface; (void)u;
     GVariant *out = NULL;
     if (!strcmp(m, "Activate")) show(NULL);
-    else if (!strcmp(m, "SecondaryActivate")) start_capture(NULL);
+    else if (!strcmp(m, "SecondaryActivate")) start_capture("area");
     else if (!strcmp(m, "GetLayout")) {
         GVariantBuilder kids; int parent;
         g_variant_get_child(args, 0, "i", &parent);
         g_variant_builder_init(&kids, G_VARIANT_TYPE("av"));
-        for (int k = M_CAPTURE; parent == M_ROOT && k < N_MENU; k++)
+        for (int k = M_AREA; parent == M_ROOT && k < N_MENU; k++)
             g_variant_builder_add(&kids, "v", g_variant_new("(i@a{sv}av)", k, menu_props(k), NULL));
         out = g_variant_new("(u(i@a{sv}av))", 1, parent, menu_props(CLAMP(parent, 0, N_MENU - 1)), &kids);
     } else if (!strcmp(m, "GetGroupProperties")) {
@@ -1126,7 +1248,7 @@ static void on_tray_call(GDBusConnection *c, const char *from, const char *path,
         int id; const char *kind;
         g_variant_get_child(args, 0, "i", &id); g_variant_get_child(args, 1, "&s", &kind);
         if (!strcmp(kind, "clicked")) {
-            if (id == M_CAPTURE) g_timeout_add(300, start_capture, NULL); /* let the menu fade out first */
+            if (id >= M_AREA && id <= M_ALL) g_timeout_add(300, start_capture, (gpointer)CAPTURE[id]); /* let the menu fade out first */
             else if (id == M_OPEN) show(NULL);
             else if (id == M_QUIT) { g_dbus_method_invocation_return_value(inv, NULL); quit_all(); return; }
         }

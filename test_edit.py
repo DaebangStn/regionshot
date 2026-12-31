@@ -67,9 +67,14 @@ def main():
         def click(x, y, *more):
             run("xdotool", *at(x, y), "click", *more, "1"); time.sleep(0.2)
 
-        def result():
+        def saved(path):  # each save replaces the file: wait for the new one
+            old = os.stat(path).st_ino if os.path.exists(path) else None
             key("ctrl+s")
-            return Image.open(tmp + "/20260102-030405-edit.png").convert("RGB")
+            wait(lambda: os.path.exists(path) and os.stat(path).st_ino != old, "saved")
+            return Image.open(path).convert("RGB")
+
+        def result():
+            return saved(tmp + "/20260102-030405-edit.png")
 
         key("r"); drag((50, 50), (250, 150))
         key("e"); drag((300, 50), (500, 150))
@@ -112,6 +117,49 @@ def main():
         assert result().size == (500, 400), "crop"
         key("ctrl+z"); assert result().size == (W, H), "undo crop"
         print("copy, crop")
+
+        # a second picture, all white: grab with the tool that drew, fill, and text that stays put
+        plain = tmp + "/20260103-000000.png"
+        Image.new("RGB", (W, H), "white").save(plain)
+        subprocess.run([BIN + "-edit", plain], env=env, check=True, timeout=10); time.sleep(0.6)
+        run("xdotool", "windowfocus", win)
+
+        def result2():
+            return saved(tmp + "/20260103-000000-edit.png")
+
+        def letter():  # screen box of the leftmost red letter right of x = 550
+            time.sleep(0.2)
+            red = Image.eval(screen().crop((cx + 550, cy + 5, cx + W, cy + H)).split()[1], lambda g: 255 * (g < 120))
+            cols = [x for x in range(red.width) if red.crop((x, 0, x + 1, red.height)).getbbox()]
+            end = next((c for c, d in zip(cols, cols[1:]) if d > c + 1), cols[-1])
+            box = red.crop((0, 0, end + 1, red.height)).getbbox()
+            return box[0], box[1], box[3]
+
+        key("r"); drag((50, 50), (250, 150)); drag((50, 100), (80, 120))  # same tool: the second drag moves
+        r = result2()
+        assert near(r.getpixel((80, 110)), RED) and near(r.getpixel((50, 60)), (255,) * 3), "move with the drawing tool"
+        assert near(r.getpixel((180, 120)), (255,) * 3); key("f")
+        assert near(result2().getpixel((180, 120)), RED), "fill the selected rectangle"
+        key("e"); drag((100, 80), (260, 160)); assert near(result2().getpixel((180, 82)), RED), "draw over another item"
+        key("f"); drag((300, 60), (460, 160)); assert near(result2().getpixel((380, 110)), (255,) * 3), "fill off again"
+        key("v"); drag((380, 110), (400, 310)); assert near(result2().getpixel((400, 260)), RED), "the inside of an outline moves it"
+        print("grab with any tool, fill")
+
+        key("t"); click(600, 300); run("xdotool", *at(900, 550))
+        run("xdotool", "type", "Hi"); first = letter()
+        run("xdotool", "type", "--delay", "60", " 한글"); assert letter() == first, "Hangul in the line moves the text"
+        key("Escape"); assert letter() == first, "finishing moves the text"
+        r = result2(); box = Image.eval(r.crop((550, 0, W, H)).split()[1], lambda g: 255 * (g < 120)).getbbox()
+        assert abs(box[0] - first[0]) <= 1, "saved where it was typed"
+        key("v"); click(610, 325)
+        s = screen().crop((cx + 550, cy + 200, cx + W, cy + H)); blue = [(x, y) for x in range(0, s.width) for y in range(0, s.height) if near(s.getpixel((x, y)), (54, 133, 227), 12)]
+        hx, hy = max(x for x, _ in blue) + 550 - 9, max(y for _, y in blue) + 200 - 9  # the round handle at the lower right
+        drag((hx, hy), (600 + (hx - 600) * 2, 300 + (hy - 300) * 2))
+        big = letter()
+        assert big[2] - big[1] > 1.8 * (first[2] - first[1]), ("scaled", first, big)
+        assert abs(big[0] - 50 - 2 * (first[0] - 50)) <= 3 and abs(big[1] - 295 - 2 * (first[1] - 295)) <= 3, ("top left kept", first, big)
+        drag((620, 340), (600, 240)); assert abs(letter()[1] - (big[1] - 100)) <= 1, "move text"
+        print("text stays put while typing, on finishing and when scaled")
 
         subprocess.run([BIN + "-edit", tmp + "/20260101-000000.png"], env=env, check=True, timeout=10); time.sleep(0.5)
         assert "20260101" in run("xdotool", "getwindowname", win), "a second start must reuse the window"
