@@ -40,7 +40,8 @@ def main():
 
         bus.register_object("/StatusNotifierWatcher", Gio.DBusNodeInfo.new_for_xml(WATCHER).interfaces[0], register, None, None)
         Gio.bus_own_name_on_connection(bus, "org.kde.StatusNotifierWatcher", 0, None, None)
-        name, path = wait(lambda: items, "tray icon")[0]
+        name, path = wait(lambda: items or app.poll() is not None and [(None, None)], "tray icon")[0]
+        assert name, "the program ended: " + open(tmp + "/log").read()
         call = lambda p, i, m, a: bus.call_sync(name, p, i, m, a, None, 0, 5000, None).unpack()
         props = call(path, "org.freedesktop.DBus.Properties", "GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]
         assert props["Status"] == "Active" and props["IconName"] and not shown("20260102"), props

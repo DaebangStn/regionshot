@@ -1,6 +1,8 @@
 """What the tests share: a private display, waiting, and reading the clipboard as another program would."""
+import fcntl
 import os
 import subprocess
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -12,10 +14,13 @@ PLAIN_GTK = dict(GTK_IM_MODULE="gtk-im-context-simple", GSETTINGS_BACKEND="memor
 def start_xvfb(width, height, *more):
     """A virtual display of its own: (its process, its name)."""
     read, write = os.pipe()
-    server = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", f"{width}x{height}x24", "-noreset", *more],
-                              pass_fds=[write], stderr=subprocess.DEVNULL)
-    os.close(write)
-    name = os.read(read, 16).decode().strip()
+    # One after the other: of two servers that try the same number at once, the one that gives way deletes the other's socket
+    with open(os.path.join(tempfile.gettempdir(), f"regionshot-tests-{os.getuid()}.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        server = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", f"{width}x{height}x24", "-noreset", *more],
+                                  pass_fds=[write], stderr=subprocess.DEVNULL)
+        os.close(write)
+        name = os.read(read, 16).decode().strip()
     os.close(read)
     assert name, "Xvfb did not start"
     return server, ":" + name
