@@ -413,6 +413,10 @@ static gboolean on_draw(GtkWidget *w, cairo_t *win_cr, gpointer u) {
     }
     cairo_restore(cr);
 
+    /* where the image ends, which a dark one does not show by itself; just outside it, and only on the screen */
+    cairo_set_source_rgb(cr, 0x7c / 255.0, 0x7c / 255.0, 0x82 / 255.0); cairo_set_line_width(cr, 1);
+    cairo_rectangle(cr, ox - 0.5, oy - 0.5, c.w * k + 1, c.h * k + 1); cairo_stroke(cr);
+
     for (int which = 0; which < 2; which++) { /* outlines: solid for what a click would select, dashed with handles for what is selected */
         int k_item = which ? sel : hot;
         if (k_item < 0 || text_view || (!which && (hot == sel || drag != IDLE))) continue;

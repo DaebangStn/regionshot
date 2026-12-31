@@ -81,6 +81,9 @@ def main():
         key("l"); drag((50, 200), (250, 210), mods=["shift"])  # Shift: exactly horizontal
         key("a"); drag((300, 200), (500, 200))
         key("p"); drag((50, 300), (150, 340), (250, 300))
+        s = screen()  # a line around the image, outside it
+        assert all(near(s.getpixel((cx + x, cy + y)), (0x7c, 0x7c, 0x82)) for x, y in ((300, -1), (-1, 300), (300, H), (W, 300))), "the image's edge"
+        assert s.getpixel((cx + 300, cy)) == (255, 255, 255) and not near(s.getpixel((cx + 300, cy - 4)), (0x7c, 0x7c, 0x82)), "a thin one, outside"
         key("m"); drag((300, 300), (500, 300))
         key("b"); drag((720, 100), (900, 200))
         key("t"); click(300, 400)
