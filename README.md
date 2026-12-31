@@ -14,7 +14,8 @@ Press the key, the screen freezes, pick what to capture: it is on the clipboard 
 Esc or right click cancels.
 
 - Editor (`regionshot-edit [file]`): select V, pen P, marker M, line L, arrow A, rectangle R, ellipse E, text T, mosaic B,
-  crop C, fill F; what was just drawn can be dragged and resized right away; Shift keeps lines at 45° and boxes square; Ctrl+wheel zooms, Ctrl+0 fits. Ctrl+C copies, Ctrl+S writes
+  crop C, fill F; what was just drawn can be dragged and resized right away; the select tool drags any item, resizes it by
+  its eight handles, Tab goes from one item to the next and the arrow keys move it (Shift: by 10); Shift keeps lines at 45° and boxes square; Ctrl+wheel zooms, Ctrl+0 fits. Ctrl+C copies, Ctrl+S writes
   `<name>-edit.png`; the capture itself is never changed. Past captures are in the strip on the
   right, with their names; a right click on one copies its path; Ctrl+W takes the open one off it (the file stays; opening the file puts it back). Ctrl+Q closes the window.
 - Tray icon: click for the menu (the four captures, open the editor, quit), double click opens the editor, middle click captures.

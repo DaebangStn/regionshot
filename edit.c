@@ -67,6 +67,8 @@ static enum { IDLE, DRAWING, MOVING, RESIZING, CROPPING, PANNING } drag;
 static Item *draft;
 static P press, last;
 static int handle;
+static int hot = -1; /* the item a click would select, outlined while the mouse is over it */
+static Item *grabbed; /* the item being resized, as it was at the press */
 static gboolean drag_changed;
 
 static GtkWidget *text_view; /* the text being typed */
@@ -299,6 +301,7 @@ static void layout(void) { /* zoom, size and position of the image for the prese
 
 static void show_props(void);
 static void refresh(void) {
+    hot = -1;
     layout();
     show_props();
     gtk_widget_set_sensitive(undo_btn, doc && !g_queue_is_empty(&doc->undo));
@@ -335,12 +338,36 @@ static cairo_surface_t *scaled_image(void) {
     return small;
 }
 
-static int handles(const Item *i, P out[4]) {
-    if (i->type == LINE || i->type == ARROW) { out[0] = *pt(i, 0); out[1] = *pt(i, 1); return 2; }
-    if (i->type == TEXT) { Box b = item_box(i); out[0] = (P){b.x + b.w, b.y + b.h}; return 1; } /* scales it from its top left */
-    if (i->type != RECT && i->type != ELLIPSE && i->type != PIXELATE) return 0;
-    for (int k = 0; k < 4; k++) out[k] = (P){pt(i, k & 1)->x, pt(i, k >> 1)->y};
-    return 4;
+static double margin(const Item *i) { return i->type == PEN || i->type == MARKER ? i->size / 2 * unit() : 0; } /* a stroke's box is its path's */
+
+/* On the canvas. Lines have their two ends, text its lower right corner (scaled from the top left), all else the corners
+ * 0-3 (bit 0: right, bit 1: lower) and, on sides long enough for them, the middles 4-7: top, right, bottom, left. */
+enum { MAX_HANDLES = 8 };
+static int handles(const Item *i, P out[MAX_HANDLES], int id[MAX_HANDLES]) {
+    int n = 0;
+    if (i->type == LINE || i->type == ARROW) { for (; n < 2; n++) { out[n] = to_canvas(*pt(i, n)); id[n] = n; } return n; }
+    Box b = item_box(i); double m = margin(i);
+    P a = to_canvas((P){b.x, b.y}), z = to_canvas((P){b.x + b.w, b.y + b.h}); a.x -= m; a.y -= m; z.x += m; z.y += m;
+    if (i->type == TEXT) { out[0] = z; id[0] = 3; return 1; }
+    for (; n < 4; n++) { out[n] = (P){n & 1 ? z.x : a.x, n & 2 ? z.y : a.y}; id[n] = n; }
+    for (int k = 4; k < 8; k++) {
+        if ((k & 1 ? z.y - a.y : z.x - a.x) < 48) continue;
+        out[n] = k & 1 ? (P){k == 5 ? z.x : a.x, (a.y + z.y) / 2} : (P){(a.x + z.x) / 2, k == 6 ? z.y : a.y}; id[n++] = k;
+    }
+    return n;
+}
+
+static P constrain(P a, P b, Tool t);
+static void resize(Item *i, P by, gboolean shift) { /* by: how far the handle has been dragged; Shift: a square, or a stroke's own proportions */
+    Box b = item_box(grabbed); gboolean stroke = i->type == PEN || i->type == MARKER;
+    int right = handle < 4 ? handle & 1 : handle == 5, lower = handle < 4 ? handle >> 1 : handle == 6;
+    gboolean wide = handle < 4 || handle & 1, high = handle < 4 || !(handle & 1);
+    P from = {right ? b.x : b.x + b.w, lower ? b.y : b.y + b.h}, at = {right ? b.x + b.w : b.x, lower ? b.y + b.h : b.y}; /* the fixed corner, the dragged one */
+    P to = {wide ? at.x + by.x : at.x, high ? at.y + by.y : at.y};
+    if (shift && handle < 4 && !stroke) to = constrain(from, to, i->type);
+    double sx = at.x == from.x ? 1 : (to.x - from.x) / (at.x - from.x), sy = at.y == from.y ? 1 : (to.y - from.y) / (at.y - from.y);
+    if (shift && handle < 4 && stroke) sx = sy = MAX(fabs(sx), fabs(sy));
+    for (guint k = 0; k < i->p->len; k++) *pt(i, k) = (P){from.x + (pt(grabbed, k)->x - from.x) * sx, from.y + (pt(grabbed, k)->y - from.y) * sy};
 }
 
 static void draw_typing(cairo_t *cr);
@@ -386,20 +413,21 @@ static gboolean on_draw(GtkWidget *w, cairo_t *win_cr, gpointer u) {
     }
     cairo_restore(cr);
 
-    if (sel >= 0 && !text_view) {
-        Item *i = item_at(sel); Box b = item_box(i); P a = to_canvas((P){b.x, b.y}), hs[4]; int n = handles(i, hs);
-        double pad = n ? 0 : i->size / 2 * k;
-        cairo_set_line_width(cr, 1);
+    for (int which = 0; which < 2; which++) { /* outlines: solid for what a click would select, dashed with handles for what is selected */
+        int k_item = which ? sel : hot;
+        if (k_item < 0 || text_view || (!which && (hot == sel || drag != IDLE))) continue;
+        Item *i = item_at(k_item); Box b = item_box(i); P a = to_canvas((P){b.x, b.y}), hs[MAX_HANDLES]; int id[MAX_HANDLES], n = which ? handles(i, hs, id) : 0;
+        double pad = which && n && !margin(i) ? 0 : MAX(margin(i), which ? 0 : 3);
+        cairo_set_line_width(cr, which ? 1 : 1.5);
         for (int pass = 0; pass < 2; pass++) { /* white under blue: visible on any image */
             double dash = 4;
             cairo_set_source_rgb(cr, pass ? 0.21 : 1, pass ? 0.52 : 1, pass ? 0.89 : 1);
-            cairo_set_dash(cr, &dash, pass, 0);
+            cairo_set_dash(cr, &dash, which ? pass : 0, 0);
             cairo_rectangle(cr, a.x - pad, a.y - pad, b.w * k + 2 * pad, b.h * k + 2 * pad); cairo_stroke(cr);
         }
         cairo_set_dash(cr, NULL, 0, 0);
         for (int j = 0; j < n; j++) {
-            P q = to_canvas(hs[j]);
-            cairo_arc(cr, q.x, q.y, 5, 0, 2 * G_PI);
+            cairo_arc(cr, hs[j].x, hs[j].y, 5, 0, 2 * G_PI);
             cairo_set_source_rgb(cr, 1, 1, 1); cairo_fill_preserve(cr);
             cairo_set_source_rgb(cr, 0.21, 0.52, 0.89); cairo_stroke(cr);
         }
@@ -530,13 +558,12 @@ static P constrain(P a, P b, Tool t) { /* Shift: lines at 45° steps, boxes squa
 /* What a press at (x, y) of the canvas takes hold of. The select tool takes any item, also by the inside of an outline;
  * a drawing tool takes the selected one (the one just drawn) by its ink, so that it can still draw over the others. */
 static enum { NOTHING, HANDLE, BODY } probe(double x, double y, int *item) {
-    P hs[4], q = to_image(x, y);
+    P hs[MAX_HANDLES], q = to_image(x, y); int id[MAX_HANDLES];
+    *item = -1;
     if (tool == CROP) return NOTHING;
-    int n = sel >= 0 ? handles(item_at(sel), hs) : 0;
-    for (int k = 0; k < n; k++) {
-        P c = to_canvas(hs[k]);
-        if (hypot(c.x - x, c.y - y) <= 9) { handle = k; *item = sel; return HANDLE; }
-    }
+    int n = sel >= 0 ? handles(item_at(sel), hs, id) : 0;
+    for (int k = 0; k < n; k++)
+        if (hypot(hs[k].x - x, hs[k].y - y) <= 9) { handle = id[k]; *item = sel; return HANDLE; }
     *item = item_under(q);
     if (tool == SELECT)
         for (int k = doc->cur->items->len - 1; *item < 0 && k >= 0; k--) {
@@ -579,6 +606,7 @@ static gboolean on_press(GtkWidget *w, GdkEventButton *e, gpointer u) {
     drag_changed = FALSE;
     if (got != NOTHING) {
         sel = clicked; grab_size = item_at(sel)->size;
+        g_clear_pointer(&grabbed, item_free); grabbed = item_copy(item_at(sel), NULL);
         drag = got == HANDLE ? RESIZING : MOVING;
         refresh();
         return TRUE;
@@ -599,9 +627,11 @@ static gboolean on_motion(GtkWidget *w, GdkEventMotion *e, gpointer u) {
     (void)u;
     if (!doc) return FALSE;
     if (drag == IDLE) { /* show beforehand what a press would do */
-        int k, got = e->window == gtk_layout_get_bin_window(GTK_LAYOUT(w)) && !text_view ? probe(e->x, e->y, &k) : NOTHING;
+        int k = -1, got = e->window == gtk_layout_get_bin_window(GTK_LAYOUT(w)) && !text_view ? probe(e->x, e->y, &k) : NOTHING;
         set_cursor(got == NOTHING ? tool_cursor() : got == BODY ? "move" : item_at(k)->type == LINE || item_at(k)->type == ARROW ? "crosshair"
-                   : handle == 0 || handle == 3 ? "nwse-resize" : "nesw-resize");
+                   : handle >= 4 ? (handle & 1 ? "ew-resize" : "ns-resize") : handle == 0 || handle == 3 ? "nwse-resize" : "nesw-resize");
+        if (tool == TEXT && got == NOTHING) k = -1; /* a click there starts a new text */
+        if (k != hot) { hot = k; gtk_widget_queue_draw(w); }
         return FALSE;
     }
     if (drag == PANNING) {
@@ -626,10 +656,7 @@ static gboolean on_motion(GtkWidget *w, GdkEventMotion *e, gpointer u) {
             i->size = CLAMP(round(grab_size * hypot(MAX(0, q.x - a.x), MAX(0, q.y - a.y)) / hypot(press.x - a.x, press.y - a.y)), TOOLS[TEXT].min, TOOLS[TEXT].max);
             style[TEXT].size = i->size;
         } else if (i->type == LINE || i->type == ARROW) *pt(i, handle) = shift ? constrain(*pt(i, !handle), q, i->type) : q;
-        else {
-            if (shift) q = constrain((P){pt(i, !(handle & 1))->x, pt(i, !(handle >> 1))->y}, q, i->type);
-            pt(i, handle & 1)->x = q.x; pt(i, handle >> 1)->y = q.y;
-        }
+        else resize(i, (P){q.x - press.x, q.y - press.y}, shift);
     }
     last = q;
     gtk_widget_queue_draw(w);
@@ -659,6 +686,8 @@ static gboolean on_release(GtkWidget *w, GdkEventButton *e, gpointer u) {
     refresh();
     return TRUE;
 }
+
+static gboolean on_leave(GtkWidget *w, GdkEventCrossing *e, gpointer u) { (void)e; (void)u; if (hot >= 0) { hot = -1; gtk_widget_queue_draw(w); } return FALSE; }
 
 static gboolean on_scroll(GtkWidget *w, GdkEventScroll *e, gpointer u) {
     (void)w; (void)u;
@@ -1046,6 +1075,24 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer u) {
         refresh();
         return TRUE;
     }
+    if ((k == GDK_KEY_Tab || k == GDK_KEY_ISO_Left_Tab) && drag == IDLE && doc) { /* one item after the other, also those under others */
+        int n = doc->cur->items->len, was = sel;
+        end_text(); undo_tag = NULL;
+        if (tool != SELECT) set_tool(SELECT);
+        if (n) sel = k == GDK_KEY_ISO_Left_Tab || shift ? (was <= 0 ? n : was) - 1 : (was + 1) % n;
+        refresh();
+        return TRUE;
+    }
+    if (sel >= 0 && drag == IDLE && k >= GDK_KEY_Left && k <= GDK_KEY_Down) {
+        static const int tag; double by = shift ? 10 : 1; Item *i;
+        remember(&tag); i = item_at(sel);
+        for (guint j = 0; j < i->p->len; j++) {
+            pt(i, j)->x += k == GDK_KEY_Left ? -by : k == GDK_KEY_Right ? by : 0;
+            pt(i, j)->y += k == GDK_KEY_Up ? -by : k == GDK_KEY_Down ? by : 0;
+        }
+        refresh();
+        return TRUE;
+    }
     if (k == GDK_KEY_f && gtk_widget_get_visible(fill_btn)) { gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(fill_btn), !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(fill_btn))); return TRUE; }
     for (int t = 0; t < N_TOOLS; t++) if (TOOLS[t].key == k) { set_tool(t); return TRUE; }
     return FALSE;
@@ -1154,10 +1201,11 @@ static void build_window(void) {
 
     canvas = gtk_layout_new(NULL, NULL);
     gtk_widget_set_can_focus(canvas, TRUE);
-    gtk_widget_add_events(canvas, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
+    gtk_widget_add_events(canvas, GDK_LEAVE_NOTIFY_MASK | GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
     g_signal_connect(canvas, "draw", G_CALLBACK(on_draw), NULL);
     g_signal_connect(canvas, "button-press-event", G_CALLBACK(on_press), NULL);
     g_signal_connect(canvas, "motion-notify-event", G_CALLBACK(on_motion), NULL);
+    g_signal_connect(canvas, "leave-notify-event", G_CALLBACK(on_leave), NULL);
     g_signal_connect(canvas, "button-release-event", G_CALLBACK(on_release), NULL);
     g_signal_connect(canvas, "scroll-event", G_CALLBACK(on_scroll), NULL);
     scroller = gtk_scrolled_window_new(NULL, NULL);

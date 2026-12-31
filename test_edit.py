@@ -161,6 +161,28 @@ def main():
         drag((620, 340), (600, 240)); assert abs(letter()[1] - (big[1] - 100)) <= 1, "move text"
         print("text stays put while typing, on finishing and when scaled")
 
+        # strokes resize too, sides move alone, Tab goes from item to item, arrow keys nudge, the item under the mouse is outlined
+        red = lambda im, x, y: near(im.getpixel((x, y)), RED)
+        blue = lambda box: sum(near(p, (54, 133, 227), 12) for p in screen().crop((cx + box[0], cy + box[1], cx + box[2], cy + box[3])).getdata())
+        key("p"); drag((100, 470), (300, 470), (300, 580), (100, 580)); r = result2()
+        assert red(r, 200, 470) and red(r, 300, 525) and red(r, 200, 580), "pen"
+        key("v"); click(200, 470); drag((300, 525), (400, 525)); r = result2()
+        assert red(r, 400, 525) and red(r, 250, 470) and not red(r, 300, 525), "a stroke's right side"
+        if keep: screen().save(keep + "/handles.png")
+        drag((400, 580), (400, 540)); r = result2()
+        assert red(r, 200, 540) and red(r, 200, 470) and red(r, 400, 500) and not red(r, 200, 580), "a stroke's corner"
+        key("r"); drag((560, 470), (760, 580)); drag((660, 470), (660, 440)); r = result2()  # the rectangle just drawn, by its top
+        assert red(r, 600, 440) and red(r, 560, 500) and red(r, 760, 500) and red(r, 600, 580) and not red(r, 700, 470), "a rectangle's top alone"
+        key("Escape", "shift+Tab", "shift+Right", "shift+Right", "Down"); r = result2()  # the last one drawn
+        assert red(r, 580, 500) and red(r, 780, 500) and not red(r, 560, 500) and red(r, 700, 581 + 2), "Tab and the arrow keys"
+        key("shift+Tab", "shift+Up"); assert red(result2(), 200, 460), "the one before it"
+        key("ctrl+z", "ctrl+z"); r = result2(); assert red(r, 200, 470) and red(r, 560, 500), "each item's nudges undo at once"
+        key("Escape"); assert not blue((80, 440, 430, 560)), "nothing outlined"
+        run("xdotool", *at(200, 540)); time.sleep(0.2); assert blue((80, 440, 430, 560)) > 400, "the item under the mouse is outlined"
+        if keep: screen().save(keep + "/hover.png")
+        run("xdotool", *at(500, 20)); time.sleep(0.2); assert not blue((80, 440, 430, 560)), "and no longer"
+        print("resize strokes and single sides, Tab, arrow keys, outline under the mouse")
+
         # the strip: a right click copies the file's path and opens nothing
         geo = dict(l.split("=") for l in run("xdotool", "getwindowgeometry", "--shell", win).split())
         right, top = int(geo["X"]) + int(geo["WIDTH"]), int(geo["Y"]) + 96
