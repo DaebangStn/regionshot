@@ -887,12 +887,30 @@ static gboolean is_capture(const char *n) {
     return g_regex_match(re, n, 0, NULL);
 }
 
+static gboolean on_list_press(GtkWidget *l, GdkEventButton *e, gpointer u) { /* right click: copy the file's path */
+    (void)u;
+    if (e->type != GDK_BUTTON_PRESS || e->button != GDK_BUTTON_SECONDARY) return FALSE;
+    double x = e->x, y = e->y;
+    for (GdkWindow *w = e->window; w && w != gtk_widget_get_window(l); w = gdk_window_get_effective_parent(w)) gdk_window_coords_to_parent(w, x, y, &x, &y);
+    GtkListBoxRow *r = gtk_list_box_get_row_at_y(GTK_LIST_BOX(l), y);
+    if (!r) return FALSE;
+    gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), row_path(r), -1);
+    toast("파일 경로를 복사했습니다");
+    return TRUE;
+}
+
 static void add_row(const char *name, int pos) {
-    GtkWidget *row = gtk_list_box_row_new(), *img = gtk_image_new();
+    GtkWidget *row = gtk_list_box_row_new(), *img = gtk_image_new(), *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+    char *stem = g_strndup(name, strlen(name) - 4); /* without .png; too long: its end stays, where the names differ */
+    GtkWidget *text = gtk_label_new(stem);
+    gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_START); gtk_label_set_max_width_chars(GTK_LABEL(text), 1);
+    g_free(stem);
     char *path = g_build_filename(shots_dir, name, NULL);
-    char *label = g_strdup_printf("%.2s-%.2s %.2s:%.2s%s", name + 4, name + 6, name + 9, name + 11, strstr(name, "-edit") ? " · 편집본" : "");
+    char *label = g_strdup_printf("%s\n우클릭: 파일 경로 복사", name);
     gtk_widget_set_size_request(img, 104, 40);
-    gtk_container_add(GTK_CONTAINER(row), img);
+    gtk_box_pack_start(GTK_BOX(box), img, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), text, FALSE, FALSE, 0);
+    gtk_container_add(GTK_CONTAINER(row), box);
     gtk_widget_set_tooltip_text(row, label);
     g_object_set_data_full(G_OBJECT(row), "path", path, g_free);
     gtk_widget_show_all(row);
@@ -1072,6 +1090,7 @@ static const char CSS[] =
     ".bar button.main:hover { background: #3a9bff; }"
     ".strip { border: none; padding: 4px; }"
     ".strip row { padding: 5px; margin: 2px; border-radius: 10px; background: none; border: 2px solid transparent; }"
+    ".strip row label { font-size: 10px; color: #a8a8ad; } .strip row:selected label { color: #ffffff; }"
     ".strip row:hover { background: #2c2c2f; }"
     ".strip row:selected { border-color: #0a84ff; background: none; }"
     ".pill { background: rgba(44, 44, 47, 0.96); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 22px; padding: 8px 16px; color: #ececee; }"
@@ -1191,6 +1210,8 @@ static void build_window(void) {
     list = gtk_list_box_new();
     gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(list), TRUE);
     g_signal_connect(list, "row-activated", G_CALLBACK(on_row), NULL);
+    gtk_widget_add_events(list, GDK_BUTTON_PRESS_MASK);
+    g_signal_connect(list, "button-press-event", G_CALLBACK(on_list_press), NULL);
     GtkWidget *strip = gtk_scrolled_window_new(NULL, NULL), *all = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     add_class(strip, "strip");
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(strip), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);

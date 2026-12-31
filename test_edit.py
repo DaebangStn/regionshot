@@ -161,6 +161,19 @@ def main():
         drag((620, 340), (600, 240)); assert abs(letter()[1] - (big[1] - 100)) <= 1, "move text"
         print("text stays put while typing, on finishing and when scaled")
 
+        # the strip: a right click copies the file's path and opens nothing
+        geo = dict(l.split("=") for l in run("xdotool", "getwindowgeometry", "--shell", win).split())
+        right, top = int(geo["X"]) + int(geo["WIDTH"]), int(geo["Y"]) + 96
+        before, paths = run("xdotool", "getwindowname", win), []
+        for y in range(top + 40, int(geo["Y"]) + int(geo["HEIGHT"]) - 10, 70):
+            run("xdotool", "mousemove", str(right - 130), str(y), "click", "3"); time.sleep(0.12)
+            p = run("python3", "-c", PASTE.replace("image/png", "UTF8_STRING"))
+            if p not in paths: paths.append(p)
+            if y == top + 40 and keep: screen().save(keep + "/strip-names.png")
+        assert paths == [tmp + "/" + n for n in ("20260103-000000.png", "20260103-000000-edit.png", "20260102-030405.png", "20260102-030405-edit.png", "20260101-000000.png")][:len(paths)] and len(paths) >= 3, paths
+        assert run("xdotool", "getwindowname", win) == before, "a right click opens nothing"
+        print("a right click in the strip copies the path;", len(paths), "files")
+
         # Ctrl+W: off the list, on to the next; the file and the marks stay
         title = lambda: run("xdotool", "getwindowname", win).strip()
         names = lambda: set(open(tmp + "/config/regionshot/hidden").read().split())
@@ -188,6 +201,7 @@ def main():
         subprocess.run([BIN + "-edit"], env=env, check=True, timeout=10); wait(visible, "window again"); time.sleep(0.4)
         run("xdotool", "windowfocus", win); time.sleep(0.2)
         assert near(result().getpixel((70, 130)), RED), "marks survive closing the window"
+        key("ctrl+c"); time.sleep(0.5)  # takes the clipboard back from the path copied above
         key("ctrl+q")
         data = subprocess.run(["python3", "-c", PASTE], env=env, check=True, capture_output=True, timeout=10).stdout
         assert data[:4] == b"\x89PNG", "the clipboard outlives the window"
