@@ -15,7 +15,8 @@ Esc or right click cancels.
 
 - Editor (`regionshot-edit [file]`): select V, pen P, marker M, line L, arrow A, rectangle R, ellipse E, text T, mosaic B,
   crop C, fill F; what was just drawn can be dragged and resized right away; Shift keeps lines at 45° and boxes square; Ctrl+wheel zooms, Ctrl+0 fits. Ctrl+C copies, Ctrl+S writes
-  `<name>-edit.png`; the capture itself is never changed. Past captures are in the strip on the right.
+  `<name>-edit.png`; the capture itself is never changed. Past captures are in the strip on the
+  right; Ctrl+W takes the open one off it (the file stays; opening the file puts it back). Ctrl+Q closes the window.
 - Tray icon: click for the menu (the four captures, open the editor, quit), double click opens the editor, middle click captures.
   Closing the editor's window hides it; marks stay until the program quits.
 - `regionshot --resident --no-edit` captures without the editor and its tray icon.

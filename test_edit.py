@@ -161,16 +161,34 @@ def main():
         drag((620, 340), (600, 240)); assert abs(letter()[1] - (big[1] - 100)) <= 1, "move text"
         print("text stays put while typing, on finishing and when scaled")
 
+        # Ctrl+W: off the list, on to the next; the file and the marks stay
+        title = lambda: run("xdotool", "getwindowname", win).strip()
+        names = lambda: set(open(tmp + "/config/regionshot/hidden").read().split())
+        assert title() == "20260103-000000.png", title()
+        order = ["20260103-000000.png", "20260103-000000-edit.png", "20260102-030405.png", "20260102-030405-edit.png", "20260101-000000.png"]
+        for k, gone in enumerate(order):  # newest first, a capture before its edited copy
+            key("ctrl+w")
+            assert title() == (order + ["regionshot"])[k + 1], (gone, title())
+            assert names() == set(order[:k + 1]), names()
+        key("ctrl+s", "ctrl+c", "ctrl+z", "r", "ctrl+w")  # an empty window takes keys and clicks
+        drag((100, 100), (200, 200)); assert title() == "regionshot" and ed.poll() is None
+        assert len(names()) == 5 and all(os.path.exists(tmp + "/" + n) for n in names()), names()
+        subprocess.run([BIN + "-edit", plain], env=env, check=True, timeout=10); time.sleep(0.5)
+        assert title() == "20260103-000000.png" and "20260103-000000.png" not in names(), "opening it puts it back"
+        key("ctrl+z"); assert ed.poll() is None
+        subprocess.run([BIN + "-edit", src], env=env, check=True, timeout=10); time.sleep(0.5)
+        print("Ctrl+W takes captures off the list only")
+
         subprocess.run([BIN + "-edit", tmp + "/20260101-000000.png"], env=env, check=True, timeout=10); time.sleep(0.5)
         assert "20260101" in run("xdotool", "getwindowname", win), "a second start must reuse the window"
         subprocess.run([BIN + "-edit", src], env=env, check=True, timeout=10); time.sleep(0.5)
         assert near(result().getpixel((70, 130)), RED), "marks survive looking at another capture"
-        key("ctrl+w")
+        key("ctrl+q")
         assert not visible() and ed.poll() is None, "closing hides the window"
         subprocess.run([BIN + "-edit"], env=env, check=True, timeout=10); wait(visible, "window again"); time.sleep(0.4)
         run("xdotool", "windowfocus", win); time.sleep(0.2)
         assert near(result().getpixel((70, 130)), RED), "marks survive closing the window"
-        key("ctrl+w")
+        key("ctrl+q")
         data = subprocess.run(["python3", "-c", PASTE], env=env, check=True, capture_output=True, timeout=10).stdout
         assert data[:4] == b"\x89PNG", "the clipboard outlives the window"
         print("one window; marks outlive switching and closing; the clipboard outlives the window")

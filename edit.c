@@ -48,6 +48,7 @@ static GtkApplication *app;
 static GtkWidget *win, *canvas, *scroller, *list, *undo_btn, *redo_btn;
 static GtkWidget *options, *swatches, *swatch[N_SWATCHES], *size_scale, *fill_btn, *toast_box, *toast_label, *tool_btn[N_TOOLS];
 static GHashTable *docs; /* path -> Doc with marks on it: marks survive looking at another capture and closing the window */
+static GHashTable *hidden; /* names taken off the list with Ctrl+W; their files stay */
 static GThreadPool *thumbs;
 static char *shots_dir;
 
@@ -789,6 +790,16 @@ static void doc_free(gpointer v) {
     g_clear_pointer(&d->img, cairo_surface_destroy); g_free(d->path); g_free(d);
 }
 
+static void leave_doc(void) {
+    if (doc) {
+        g_clear_pointer(&doc->img, cairo_surface_destroy); /* its marks are small, its pixels are in the file */
+        if (g_queue_is_empty(&doc->undo) && g_queue_is_empty(&doc->redo)) g_hash_table_remove(docs, doc->path);
+    }
+    doc = NULL; sel = -1; drag = IDLE; undo_tag = NULL;
+    g_clear_pointer(&draft, item_free);
+    g_clear_pointer(&small, cairo_surface_destroy);
+}
+
 static void open_doc(const char *path) {
     end_text();
     if (doc && !strcmp(doc->path, path)) return;
@@ -803,12 +814,8 @@ static void open_doc(const char *path) {
         g_hash_table_insert(docs, d->path, d);
     }
     d->img = img;
-    if (doc) {
-        g_clear_pointer(&doc->img, cairo_surface_destroy); /* its marks are small, its pixels are in the file */
-        if (g_queue_is_empty(&doc->undo) && g_queue_is_empty(&doc->redo)) g_hash_table_remove(docs, doc->path);
-    }
-    doc = d; sel = -1; drag = IDLE; fit = TRUE; undo_tag = NULL;
-    g_clear_pointer(&small, cairo_surface_destroy);
+    leave_doc();
+    doc = d; fit = TRUE;
     refresh();
 }
 
@@ -900,7 +907,7 @@ static int newest_first(gconstpointer a, gconstpointer b) { return strcmp(*(char
 
 static void sync_list(void) { /* make the rows match the folder */
     GPtrArray *names = g_ptr_array_new_with_free_func(g_free); GDir *d = g_dir_open(shots_dir, 0, NULL);
-    for (const char *n; d && (n = g_dir_read_name(d));) if (is_capture(n)) g_ptr_array_add(names, g_strdup(n));
+    for (const char *n; d && (n = g_dir_read_name(d));) if (is_capture(n) && !g_hash_table_contains(hidden, n)) g_ptr_array_add(names, g_strdup(n));
     if (d) g_dir_close(d);
     g_ptr_array_sort(names, newest_first);
     if (names->len > 300) g_ptr_array_set_size(names, 300);
@@ -939,6 +946,46 @@ static void on_folder(GFileMonitor *m, GFile *f, GFile *o, GFileMonitorEvent e, 
     g_free(name); g_free(path);
 }
 
+static char *hidden_path(void) { return g_build_filename(g_get_user_config_dir(), "regionshot", "hidden", NULL); }
+static void load_hidden(void) {
+    char *path = hidden_path(), *text = NULL;
+    hidden = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    if (g_file_get_contents(path, &text, NULL, NULL)) {
+        char **names = g_strsplit(text, "\n", -1);
+        for (char **n = names; *n; n++) {
+            char *f = g_build_filename(shots_dir, *n, NULL);
+            if (**n && g_file_test(f, G_FILE_TEST_EXISTS)) g_hash_table_add(hidden, g_strdup(*n)); /* forget deleted files */
+            g_free(f);
+        }
+        g_strfreev(names); g_free(text);
+    }
+    g_free(path);
+}
+static void save_hidden(void) {
+    char *path = hidden_path(), *dir = g_path_get_dirname(path); GString *s = g_string_new(NULL); GHashTableIter it; gpointer n; GError *err = NULL;
+    g_hash_table_iter_init(&it, hidden);
+    while (g_hash_table_iter_next(&it, &n, NULL)) g_string_append_printf(s, "%s\n", (char *)n);
+    g_mkdir_with_parents(dir, 0755);
+    if (!g_file_set_contents(path, s->str, s->len, &err)) { g_printerr("%s\n", err->message); g_error_free(err); }
+    g_string_free(s, TRUE); g_free(dir); g_free(path);
+}
+
+/* Ctrl+W: the capture leaves the list and its neighbour opens. The file stays, and so do marks until the program quits;
+ * opening the file again puts it back. */
+static void dismiss(void) {
+    GtkListBoxRow *r; int k = 0;
+    end_text();
+    if (!doc) return;
+    while ((r = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), k)) && strcmp(row_path(r), doc->path)) k++;
+    if (r) { g_hash_table_add(hidden, g_path_get_basename(doc->path)); save_hidden(); sync_list(); }
+    else k = 0; /* a file from elsewhere: just close it */
+    if (!(r = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), k)) && k) r = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), k - 1);
+    if (r) open_doc(row_path(r));
+    else { leave_doc(); refresh(); }
+    mark_row();
+    toast("목록에서 뺐습니다 · 파일은 그대로");
+}
+
 /* ---- keys, window ---- */
 
 static void do_undo(void) { end_text(); if (doc) step(&doc->undo, &doc->redo); }
@@ -962,7 +1009,8 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer u) {
         return TRUE;
     }
     if (ctrl && k == GDK_KEY_s) { save(); return TRUE; }
-    if (ctrl && (k == GDK_KEY_w || k == GDK_KEY_q)) return hide();
+    if (ctrl && k == GDK_KEY_w) { dismiss(); return TRUE; }
+    if (ctrl && k == GDK_KEY_q) return hide();
     if (text_view && gtk_widget_has_focus(text_view)) return FALSE; /* typing: the rest is text */
     if (ctrl) {
         if (k == GDK_KEY_z) { if (shift) do_redo(); else do_undo(); }
@@ -1155,6 +1203,9 @@ static void build_window(void) {
 }
 
 static void show(const char *path) {
+    char *name = path ? g_path_get_basename(path) : NULL;
+    if (name && g_hash_table_remove(hidden, name)) save_hidden();
+    g_free(name);
     if (!win) build_window();
     else sync_list();
     gboolean opening = !gtk_widget_get_visible(win);
@@ -1299,6 +1350,7 @@ static void on_startup(GApplication *a, gpointer u) {
     docs = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, doc_free);
     thumbs = g_thread_pool_new(thumb_load, NULL, 4, FALSE, NULL);
     load_style();
+    load_hidden();
     GFile *f = g_file_new_for_path(shots_dir);
     GFileMonitor *m = g_file_monitor_directory(f, G_FILE_MONITOR_NONE, NULL, NULL);
     if (m) g_signal_connect(m, "changed", G_CALLBACK(on_folder), NULL);

@@ -45,7 +45,7 @@ def main():
 
         Image.new("RGB", (300, 200), "white").save(tmp + "/20260101-030405.png"); time.sleep(0.3)  # a new file before any window
         click("편집 창 열기"); win = wait(lambda: shown("20260102"), "window")[0]
-        subprocess.run(["xdotool", "windowfocus", win, "sleep", "0.2", "key", "ctrl+w"], env=env, check=True)
+        subprocess.run(["xdotool", "windowfocus", win, "sleep", "0.2", "key", "ctrl+q"], env=env, check=True)
         wait(lambda: not shown("20260102"), "window hidden")
         call(path, "org.kde.StatusNotifierItem", "Activate", GLib.Variant("(ii)", (0, 0))); wait(lambda: shown("20260102"), "window by double click")
         for start in (lambda: click("영역 캡처"), lambda: click("창 캡처"), lambda: click("화면 하나 캡처"), lambda: call(path, "org.kde.StatusNotifierItem", "SecondaryActivate", GLib.Variant("(ii)", (0, 0)))):
